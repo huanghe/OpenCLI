@@ -54,6 +54,18 @@ export function getSessionLeaseKey(contextId: string, surface: string, session: 
   return `${contextId}␟${surface}␟${encodeURIComponent(session)}`;
 }
 
+export function parseSessionLeaseKey(key: string): { contextId: string; surface: string; session: string } | null {
+  const parts = key.split('␟');
+  if (parts.length !== 3) return null;
+  const [contextId, surface, encodedSession] = parts;
+  if (!contextId || !surface || !encodedSession) return null;
+  try {
+    return { contextId, surface, session: decodeURIComponent(encodedSession) };
+  } catch {
+    return { contextId, surface, session: encodedSession };
+  }
+}
+
 /** CLI runIds are `run_<pid>_<ts>_<rand>`; recover the pid for the busy hint. */
 export function parsePidFromRunId(runId: string): number | null {
   const match = /^run_(\d+)_/.exec(runId);
@@ -74,6 +86,14 @@ export function isPidAlive(pid: number): boolean {
   } catch (err) {
     return (err as NodeJS.ErrnoException)?.code === 'EPERM';
   }
+}
+
+/** Recover CLI pid from either a `run_<pid>_...` runId or a `cmd_<pid>_...` command id. */
+export function parsePidFromCommandId(id: string): number | null {
+  const match = /^(?:run|cmd)_(\d+)_/.exec(id);
+  if (!match) return null;
+  const pid = Number(match[1]);
+  return Number.isInteger(pid) && pid > 0 ? pid : null;
 }
 
 export type SessionLeaseCommand = {

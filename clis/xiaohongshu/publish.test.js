@@ -5,7 +5,7 @@ import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
 import { CommandExecutionError, ArgumentError } from '@jackwener/opencli/errors';
 import { getRegistry } from '@jackwener/opencli/registry';
-import './publish.js';
+import { topicLineCountScript } from './publish.js';
 const IMAGE_INPUT_SELECTOR_RESULT = 'input[type="file"][accept*="image"]';
 function createPageMock(evaluateResults, overrides = {}) {
     const evaluate = vi.fn();
@@ -756,6 +756,11 @@ describe('xiaohongshu publish topics', () => {
             document.body.appendChild(root);
         };
         const insertText = vi.fn(async (text) => {
+            if (text === ' ') {
+                // Separator before a later topic keeps it on the same line.
+                editor.lastElementChild.insertAdjacentText('beforeend', ' ');
+                return;
+            }
             if (!text.startsWith('#'))
                 return; // title / body fills are stubbed elsewhere
             query = text.slice(1);
@@ -771,6 +776,7 @@ describe('xiaohongshu publish topics', () => {
                 return window.eval(code);
             }
             if (code.includes('__opencli_xhs_topic_marker_count')
+                || code.includes('__opencli_xhs_topic_line_count')
                 || (code.includes('node.isContentEditable') && code.includes('selectNodeContents')))
                 return window.eval(code);
             return undefined;
@@ -790,8 +796,12 @@ describe('xiaohongshu publish topics', () => {
         expect(fake.clicked).toEqual(['家庭教育', '未成年人保护']);
         expect(fake.topicNames()).toEqual(['家庭教育', '未成年人保护']);
         expect(fake.editor.textContent).toContain('#家庭教育[话题]#');
-        // Enter is only the best-effort line separator before each query.
-        expect(pressKey.mock.calls).toEqual([['Enter'], ['Enter']]);
+        // Enter only starts the topic line (best effort); the later topic
+        // follows a space on the same line.
+        expect(pressKey.mock.calls).toEqual([['Enter']]);
+        const typed = fake.insertText.mock.calls.map(([text]) => text);
+        expect(typed.slice(typed.indexOf('#家庭教育'))).toEqual(['#家庭教育', ' ', '#未成年人保护']);
+        expect(fake.editor.querySelectorAll('p')).toHaveLength(1);
         expect(state.published).toBe(true);
         expect(result).toEqual([
             {
@@ -870,6 +880,54 @@ describe('xiaohongshu publish topics', () => {
         expect(err).toBeInstanceOf(CommandExecutionError);
         expect(err.message).toBe('Could not attach topic "AI": no real topic entity appeared after selection');
         expect(state.published).toBe(false);
+    });
+    // Every suggestion click attaches its topic; `lineCount` answers the
+    // final single-line check.
+    function createAttachedTopicsPage(lineCount) {
+        const attached = new Set();
+        const topicOf = (code) => ['AI', '效率提升'].find((t) => code.includes(JSON.stringify(t)));
+        return createTopicFlowPage((code) => {
+            if (code.includes('__opencli_xhs_topic_suggestion')) {
+                const topic = topicOf(code);
+                attached.add(topic);
+                return { container: true, count: 1, names: [`#${topic}`], placeholder: '', clicked: true, name: `#${topic}`, index: 0 };
+            }
+            if (code.includes('__opencli_xhs_topic_marker_count'))
+                return attached.has(topicOf(code)) ? 1 : 0;
+            if (code.includes('__opencli_xhs_topic_line_count'))
+                return lineCount;
+            return undefined;
+        });
+    }
+    it('fails typed when attached topics end up on more than one line', async () => {
+        const { page, state } = createAttachedTopicsPage(2);
+        await expect(runPublish(page, 'AI,效率提升')).rejects.toThrow('not on a single line (found on 2 lines)');
+        expect(state.published).toBe(false);
+    });
+    it('does not fail the line check when innerText hides the "[话题]" suffix', async () => {
+        const { page, state } = createAttachedTopicsPage(0);
+        const result = await runPublish(page, 'AI,效率提升');
+        expect(state.published).toBe(true);
+        expect(result[0].detail).toContain('话题: AI 效率提升');
+    });
+    it('validates topicLineCountScript against real DOM text including body mentions', () => {
+        const evalLineCount = (editorText, topics) => {
+            const dom = new JSDOM(`<div class="ql-editor" contenteditable="true"></div>`);
+            try {
+                const editor = dom.window.document.querySelector('.ql-editor');
+                Object.defineProperty(editor, 'offsetParent', { value: dom.window.document.body });
+                Object.defineProperty(editor, 'isContentEditable', { value: true });
+                editor.innerText = editorText;
+                const script = topicLineCountScript(topics, ['.ql-editor']);
+                return new Function('document', `return (${script})`)(dom.window.document);
+            }
+            finally {
+                dom.window.close();
+            }
+        };
+        expect(evalLineCount('正文第一段\n#AI[话题] #效率提升[话题]\n', ['AI', '效率提升'])).toBe(1);
+        expect(evalLineCount('正文里提到了 #AI[话题] 的玩法\n#AI[话题] #效率提升[话题]', ['AI', '效率提升'])).toBe(1);
+        expect(evalLineCount('正文第一段\n#AI[话题]\n#效率提升[话题]', ['AI', '效率提升'])).toBe(2);
     });
 });
 
