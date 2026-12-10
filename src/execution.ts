@@ -27,7 +27,7 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { executePipeline } from './pipeline/index.js';
-import { adapterLoadError, ArgumentError, CommandExecutionError, SessionBusyError, attachTraceReceipt, getErrorMessage } from './errors.js';
+import { adapterLoadError, ArgumentError, CommandExecutionError, SessionBusyError, TimeoutError, WriteOutcomeUnknownError, attachTraceReceipt, getErrorMessage } from './errors.js';
 import { shouldUseBrowserSession } from './capabilityRouting.js';
 import { getBrowserFactory, browserSession, runWithTimeout, DEFAULT_BROWSER_COMMAND_TIMEOUT, type BrowserWindowMode } from './runtime.js';
 import { profileRouteParams, resolveProfileSelection } from './browser/profile.js';
@@ -407,7 +407,17 @@ export async function executeCommand(
           if (!keepTab) await page.closeWindow?.().catch(() => {});
           return result;
         } catch (err) {
-          if (!commandSettled) adapterStillRunning = true;
+          if (!commandSettled) {
+            adapterStillRunning = true;
+            if (cmd.access === 'write' && err instanceof TimeoutError) {
+              const unknown = new WriteOutcomeUnknownError(
+                err.message,
+                'Check whether the original operation completed before retrying.',
+              );
+              unknown.cause = err;
+              err = unknown;
+            }
+          }
           if (observation) {
             observation.record({
               stream: 'action',

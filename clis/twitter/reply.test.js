@@ -183,7 +183,7 @@ describe('twitter reply command', () => {
     const targetUrl = `https://x.com/_kop6/status/${targetId}`;
     const nativeForm = '<form><textarea aria-label="Post your reply"></textarea><button type="button" disabled>Reply</button></form>';
 
-    function nativeReplyPage({ fallback = false, blocked = false, toasts = 'Your post was sent.' } = {}) {
+    function nativeReplyPage({ fallback = false, blocked = false, toasts = 'Your post was sent.', permalink = true } = {}) {
         const cmd = getRegistry().get('twitter/reply');
         const unrelatedPost = '<article><a href="/other/status/123"><time>Now</time></a><button data-testid="reply">Reply</button></article>';
         const root = `<form><textarea aria-label="What's happening?"></textarea><button type="button">Post</button></form>`;
@@ -205,7 +205,10 @@ describe('twitter reply command', () => {
         document.addEventListener('click', event => {
             if (event.target.textContent !== 'Reply' || !event.target.form?.querySelector('textarea[aria-label="Post your reply"]')) return;
             sent(event.target.form.querySelector('textarea').value);
-            if (toasts !== null) document.body.insertAdjacentHTML('beforeend', `<div role="status">${toasts}<a href="/me/status/456">View</a></div>`);
+            if (toasts !== null) {
+                const link = permalink ? '<a href="/me/status/456">View</a>' : '';
+                document.body.insertAdjacentHTML('beforeend', `<div role="status">${toasts}${link}</div>`);
+            }
         });
         dom.window.setTimeout = (callback, delay) => {
             if (fallback && delay === 500 && !blocked && !document.querySelector('textarea[aria-label="Post your reply"]')) {
@@ -241,6 +244,20 @@ describe('twitter reply command', () => {
         await expect(run()).resolves.toMatchObject([{ status: 'success', url: 'https://x.com/me/status/456' }]);
         expect(page.evaluateOnce).toHaveBeenCalledTimes(1);
         expect(sent).toHaveBeenCalledExactlyOnceWith(nativeReplyText);
+    });
+
+    it('returns a confirmed reply without waiting for an optional permalink', async () => {
+        const who = vi.spyOn(shared, 'resolveLoggedInTwitterUser').mockRejectedValue(new Error('Readback unavailable'));
+        try {
+            const { run, sent } = nativeReplyPage({ permalink: false });
+            await expect(run()).resolves.toEqual([
+                { status: 'success', message: 'Reply posted successfully.', text: nativeReplyText },
+            ]);
+            expect(who).not.toHaveBeenCalled();
+            expect(sent).toHaveBeenCalledExactlyOnceWith(nativeReplyText);
+        } finally {
+            who.mockRestore();
+        }
     });
 
     it('recovers a reply permalink by checking the original post, author and text', async () => {

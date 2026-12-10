@@ -276,7 +276,6 @@ async function submitReply(page, text, targetId) {
     const typed = await insertReplyText(page, text);
     if (!typed.ok) return typed;
     const submittedAt = Date.now();
-    let confirmation;
     let cause;
     try {
         const clicked = await clickReplyButton(page, text, targetId);
@@ -287,8 +286,8 @@ async function submitReply(page, text, targetId) {
     }
 
     try {
-        confirmation = await waitForReplySent(page, targetId);
-        if (confirmation.url || (!confirmation.unconfirmed && !confirmation.ok && !cause)) return confirmation;
+        const confirmation = await waitForReplySent(page, targetId);
+        if (confirmation.ok || (!confirmation.unconfirmed && !cause)) return confirmation;
     } catch (err) {
         cause ??= err;
     }
@@ -297,9 +296,8 @@ async function submitReply(page, text, targetId) {
         const reply = await readBackReply(page, targetId, text, submittedAt);
         if (reply) return reply;
     } catch {
-        // Readback is best-effort. Preserve any positive submit evidence.
+        // A failed readback leaves the write outcome unknown.
     }
-    if (confirmation?.ok) return confirmation;
     const unknown = new WriteOutcomeUnknownError(
         'Reply submission did not complete before timeout or could not be verified.',
         'Check the original tweet before retrying. The reply may already be live.',
