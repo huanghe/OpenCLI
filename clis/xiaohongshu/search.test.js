@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { getRegistry } from '@jackwener/opencli/registry';
+import { getRegistry, getSearchResultMetadata } from '@jackwener/opencli/registry';
 import { JSDOM } from 'jsdom';
 import {
     __test__,
@@ -888,6 +888,29 @@ describe('xiaohongshu search', () => {
         expect(result[0]).toMatchObject({ rank: 1, title: 'Result A' });
         expect(page.newTab).not.toHaveBeenCalled();
     });
+    it('marks a budget-limited harvest as partial and keeps rows as an array', async () => {
+        const cmd = getRegistry().get('xiaohongshu/search');
+        const note = {
+            title: 'Rendered note', author: 'Author', likes: '0',
+            url: 'https://www.xiaohongshu.com/search_result/69b739f00000000000000000', author_url: '',
+        };
+        const page = createPageMock(['content', harvestPayload([note], { stopReason: 'budget' })]);
+        const rows = await cmd.func(page, { query: '测试', limit: 5 });
+        expect(rows).toHaveLength(1);
+        expect(getSearchResultMetadata(rows)).toEqual({
+            status: 'partial', stopReason: 'budget', requested: 5, returned: 1,
+        });
+    });
+
+    it('keeps a budget-limited harvest with no usable notes distinct from an empty search', async () => {
+        const cmd = getRegistry().get('xiaohongshu/search');
+        const page = createPageMock(['content', harvestPayload([], { stopReason: 'budget' })]);
+        await expect(cmd.func(page, { query: '测试', limit: 5 })).rejects.toMatchObject({
+            code: 'COMMAND_EXEC',
+            message: expect.stringContaining('stopped at budget'),
+        });
+    });
+
     it('maps a healthy empty harvest to EmptyResultError without replacing the tab', async () => {
         const cmd = getRegistry().get('xiaohongshu/search');
         expect(cmd?.func).toBeTypeOf('function');

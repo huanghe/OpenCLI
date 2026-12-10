@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { captureCommandOutput, type CommandOutputCapture, emitFailure, emitResult } from './command-output.js';
-import { CliError } from './errors.js';
+import { withSearchResultMetadata } from './search-result.js';
+import { CliError, RateLimitError, WriteOutcomeUnknownError } from './errors.js';
 let output: ReturnType<typeof vi.spyOn>;
 beforeEach(() => { output = vi.spyOn(console, 'log').mockImplementation(() => {}); process.exitCode = undefined; });
 afterEach(() => { vi.restoreAllMocks(); process.exitCode = undefined; });
@@ -9,6 +10,21 @@ describe('CLI result contract', () => {
   it.each([null, undefined, [], { nested: { ok: false } }, 'text'])('wraps success without interpreting business data: %s', data => {
     emitResult(data); expect(result()).toEqual({ ok: true, data: data ?? null });
     expect(output).toHaveBeenCalledTimes(1);
+  });
+  it('adds search completion information without changing the data array', () => {
+    const rows = [{ title: 'first' }];
+    emitResult(withSearchResultMetadata(rows, 10, 'page-cap', 'partial'));
+    expect(result()).toEqual({
+      ok: true,
+      data: rows,
+      meta: { search: { status: 'partial', stopReason: 'page-cap', requested: 10, returned: 1 } },
+    });
+  });
+  it('emits a known rate limit deadline and an unknown write outcome', () => {
+    emitFailure(new RateLimitError('Slow down', { retryAfterSeconds: 12 }));
+    expect(result().error).toMatchObject({ code: 'RATE_LIMITED', retryAfterSeconds: 12, exitCode: 75 });
+    emitFailure(new WriteOutcomeUnknownError('Could not confirm', 'Check the target first'));
+    expect(result().error).toMatchObject({ code: 'outcome_unknown', outcome: 'unknown', exitCode: 1 });
   });
   it('preserves recovery fields on target and network errors', () => {
     emitFailure({ code: 'option_not_found', message: 'Choose an option', available: ['A'], available_keys: ['key'], candidates: ['#a'], matches_n: 2 });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getRegistry } from '@jackwener/opencli/registry';
+import { getRegistry, getSearchResultMetadata } from '@jackwener/opencli/registry';
 import {
     ArgumentError,
     AuthRequiredError,
@@ -9,10 +9,11 @@ import {
 } from '@jackwener/opencli/errors';
 import './search.js';
 
-function response(payload, { status = 200, jsonError } = {}) {
+function response(payload, { status = 200, jsonError, retryAfter } = {}) {
     return {
         ok: status >= 200 && status < 300,
         status,
+        headers: { get: () => retryAfter ?? null },
         json: jsonError
             ? vi.fn().mockRejectedValue(jsonError)
             : vi.fn().mockResolvedValue(payload),
@@ -443,6 +444,9 @@ describe('youtube search', () => {
             responses,
         });
         const rows = await getRegistry().get('youtube/search').func(page, { query: 'test', limit: 5, partial: true });
+        expect(getSearchResultMetadata(rows)).toEqual({
+            status: 'partial', stopReason: 'page-cap', requested: 5, returned: 2,
+        });
         expect(rows.map(row => row.video_id)).toEqual(['first', 'last']);
         expect(rows.map(row => row.rank)).toEqual([1, 2]);
         expect(page.__fetchMock).toHaveBeenCalledTimes(10);
@@ -466,6 +470,15 @@ describe('youtube search', () => {
         });
         const rows = await getRegistry().get('youtube/search').func(page, { query: 'test', limit: 5, partial: true });
         expect(rows.map(row => row.video_id)).toEqual(['first', 'second']);
+    });
+
+    it('preserves the upstream retry delay on a rate-limited continuation', async () => {
+        const page = makePage({
+            initialData: payload([video('first'), continuation('next')]),
+            responses: [response({}, { status: 429, retryAfter: '12' })],
+        });
+        await expect(getRegistry().get('youtube/search').func(page, { query: 'test', limit: 5 }))
+            .rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfterSeconds: 12 });
     });
 
     it('keeps continuation failures as errors even with --partial', async () => {

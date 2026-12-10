@@ -12,3 +12,4 @@ export type { CliCommand, Arg, CliOptions, CommandArgs, SiteSessionMode } from '
 export type { IPage } from './types.js';
 export { onStartup, onBeforeExecute, onAfterExecute } from './hooks.js';
 export type { HookFn, HookContext, HookName } from './hooks.js';
+export { withSearchResultMetadata, getSearchResultMetadata } from './search-result.js';

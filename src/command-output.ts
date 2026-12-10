@@ -1,5 +1,6 @@
 /** CLI wire format. Human-readable exports remain available through --format. */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { getSearchResultMetadata } from './search-result.js';
 import { toEnvelope, type ErrorEnvelope } from './errors.js';
 
 export interface CommandOutputCapture {
@@ -16,7 +17,8 @@ export function captureCommandOutput<T>(capture: CommandOutputCapture, action: (
 export function emitResult(data: unknown): void {
   const capture = outputCapture.getStore();
   if (capture) capture.result = data;
-  console.log(JSON.stringify({ ok: true, data: data ?? null }));
+  const search = getSearchResultMetadata(data);
+  console.log(JSON.stringify({ ok: true, data: data ?? null, ...(search ? { meta: { search } } : {}) }));
 }
 
 export function emitFailure(error: unknown, exitCode?: number): void {

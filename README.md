@@ -35,6 +35,12 @@ Commands default to JSON: `{ "ok": true, "data": ... }`; failures return
 on stdout with a nonzero exit code. Logs use stderr. Explicit human formats,
 help, version and completion retain their own formats; browser follow modes use JSON Lines.
 
+Search commands that report completion details add optional `meta.search` to JSON output.
+`status` is `complete` or `partial`. `stopReason`, `requested`, and `returned`
+describe what the command collected. Known rate-limit delays appear as
+`error.retryAfterSeconds`. When a submission cannot be verified,
+`error.outcome: "unknown"` means to check the original target before attempting another write.
+
 ```sh
 opencli list --site github
 opencli browser open https://example.com --session research
