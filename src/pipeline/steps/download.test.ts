@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { IPage } from '../../types.js';
 
-const { mockHttpDownload, mockYtdlpDownload, mockExportCookiesToNetscape } = vi.hoisted(() => ({
+const { mockHttpDownload, mockYtdlpDownload } = vi.hoisted(() => ({
   mockHttpDownload: vi.fn(),
   mockYtdlpDownload: vi.fn(),
-  mockExportCookiesToNetscape: vi.fn(),
 }));
 
 vi.mock('../../download/index.js', async () => {
@@ -15,7 +15,6 @@ vi.mock('../../download/index.js', async () => {
     ...actual,
     httpDownload: mockHttpDownload,
     ytdlpDownload: mockYtdlpDownload,
-    exportCookiesToNetscape: mockExportCookiesToNetscape,
   };
 });
 
@@ -55,7 +54,6 @@ describe('stepDownload', () => {
     mockHttpDownload.mockResolvedValue({ success: true, size: 2 });
     mockYtdlpDownload.mockReset();
     mockYtdlpDownload.mockResolvedValue({ success: true, size: 2 });
-    mockExportCookiesToNetscape.mockReset();
   });
 
   it('scopes browser cookies to each direct-download target domain', async () => {
@@ -107,15 +105,23 @@ describe('stepDownload', () => {
       }];
     });
     const page = createMockPage(getCookies);
+    const paths: string[] = [];
+    const fileContents: string[] = [];
+    mockYtdlpDownload.mockImplementation(async (_url, _destination, { cookiesFile }) => {
+      paths.push(cookiesFile);
+      fileContents.push(fs.readFileSync(cookiesFile, 'utf8'));
+      if (paths.length === 1) throw new Error('child failed');
+      return { success: true, size: 2 };
+    });
 
-    await stepDownload(
+    const results = await stepDownload(
       page,
       {
         url: '${{ item.url }}',
         dir: '/tmp/opencli-download-test',
         filename: '${{ index }}.mp4',
         progress: false,
-        concurrency: 1,
+        concurrency: 2,
       },
       [
         { url: 'https://www.youtube.com/watch?v=one' },
@@ -126,13 +132,16 @@ describe('stepDownload', () => {
 
     expect(getCookies).toHaveBeenCalledWith({ domain: 'www.youtube.com' });
     expect(getCookies).toHaveBeenCalledWith({ domain: 'www.bilibili.com' });
-    expect(mockExportCookiesToNetscape).toHaveBeenCalledWith(
-      expect.arrayContaining([
-        expect.objectContaining({ name: 'sid-www.youtube.com', domain: 'www.youtube.com' }),
-        expect.objectContaining({ name: 'sid-www.bilibili.com', domain: 'www.bilibili.com' }),
-      ]),
-      expect.any(String),
-    );
-    expect(mockYtdlpDownload).toHaveBeenCalledTimes(2);
+    expect(new Set(paths).size).toBe(2);
+    expect(paths.every(file => !fs.existsSync(path.dirname(file)))).toBe(true);
+    expect(fileContents).toHaveLength(2);
+    for (const contents of fileContents) {
+      expect(contents).toContain('sid-www.youtube.com');
+      expect(contents).toContain('sid-www.bilibili.com');
+    }
+    expect(results).toEqual([
+      expect.objectContaining({ _download: expect.objectContaining({ status: 'failed' }) }),
+      expect.objectContaining({ _download: expect.objectContaining({ status: 'success' }) }),
+    ]);
   });
 });

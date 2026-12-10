@@ -35,6 +35,12 @@ OpenCLI 可以用同一套 CLI 做三类事情：
 并设置非零 exit code。结果写入 stdout，日志写入 stderr。显式指定的展示格式、
 help、version 和 completion 保留各自格式；browser follow 模式使用 JSON Lines。
 
+支持完成状态的搜索命令会在 JSON 中附加 `meta.search`。`status` 为
+`complete` 或 `partial`，`stopReason` 表示结束原因，`requested` 和
+`returned` 分别是请求条数和返回条数。已知的限流等待时间通过
+`error.retryAfterSeconds` 返回。提交后无法核实时，`error.outcome: "unknown"`
+表示应先回查原目标，再决定是否重新提交。
+
 ```sh
 opencli list --site github
 opencli browser open https://example.com --session research

@@ -90,7 +90,7 @@ describe('removed integrations E2E', () => {
 
   beforeAll(() => {
     home = mkdtempSync(join(tmpdir(), 'opencli-removed-integrations-'));
-    env = { HOME: home, USERPROFILE: home, CI: '1' };
+    env = { OPENCLI_CONFIG_DIR: join(home, '.opencli'), CI: '1' };
     mkdirSync(join(home, '.opencli'), { recursive: true });
     writeFileSync(join(home, '.opencli', 'external-clis.yaml'), '- name: legacy-cli\n  binary: echo\n');
     writeFileSync(join(home, '.opencli', 'apps.yaml'), 'apps:\n  legacy-app:\n    port: 9229\n    processName: Legacy\n');
@@ -174,7 +174,7 @@ describe('linked user adapters E2E', () => {
     const userClis = join(home, '.opencli', 'clis');
     const externalSite = join(root, 'external-drive', 'linked-demo');
     const linkType = process.platform === 'win32' ? 'junction' : 'dir';
-    const env = { HOME: home, USERPROFILE: home, CI: '1' };
+    const env = { OPENCLI_CONFIG_DIR: join(home, '.opencli'), CI: '1' };
 
     try {
       mkdirSync(userClis, { recursive: true });

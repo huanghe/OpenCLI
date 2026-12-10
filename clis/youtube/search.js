@@ -1,12 +1,13 @@
 /**
  * YouTube search via initial page state and authenticated InnerTube continuations.
  */
-import { cli, Strategy } from '@jackwener/opencli/registry';
+import { cli, Strategy, withSearchResultMetadata } from '@jackwener/opencli/registry';
 import {
     ArgumentError,
     AuthRequiredError,
     CommandExecutionError,
     EmptyResultError,
+    RateLimitError,
     TimeoutError,
 } from '@jackwener/opencli/errors';
 import { parseYoutubeCount, readYoutubeSapisid, SAPISID_HASH_FN } from './utils.js';
@@ -332,6 +333,16 @@ cli({
           if (response.status === 401 || (response.status === 403 && signedIn)) {
             return { error: 'auth', message: 'YouTube search HTTP ' + response.status };
           }
+          if (response.status === 429) {
+            const retryAfter = response.headers?.get('retry-after');
+            const seconds = retryAfter ? Number(retryAfter) : NaN;
+            const retryAfterSeconds = Number.isFinite(seconds) ? seconds
+              : Math.ceil((Date.parse(retryAfter || '') - Date.now()) / 1000);
+            return {
+              error: 'rate-limit',
+              retryAfterSeconds: Number.isFinite(retryAfterSeconds) ? Math.max(0, retryAfterSeconds) : undefined,
+            };
+          }
           if (!response.ok) return { error: 'http', message: 'YouTube search HTTP ' + response.status };
 
           let payload;
@@ -374,15 +385,15 @@ cli({
           if (pageData.malformed > 0) {
             return { error: 'malformed', message: 'YouTube search returned malformed result rows' };
           }
-          if (takePage(pageData)) return rows;
+          if (takePage(pageData)) return { rows, stopReason: 'limit' };
 
           const cursor = pageData.nextCursor;
           if (!cursor) {
-            if (rows.length > 0) return rows;
+            if (rows.length > 0) return { rows, stopReason: 'exhausted' };
             return { error: 'empty', message: pageData.message || 'No YouTube search results found' };
           }
           if (seenCursors.has(cursor)) {
-            if (partial && rows.length > 0) return rows;
+            if (partial && rows.length > 0) return { rows, stopReason: 'repeated-cursor' };
             return { error: 'repeated-cursor', message: 'YouTube search repeated a continuation cursor' };
           }
           seenCursors.add(cursor);
@@ -396,14 +407,21 @@ cli({
           if (pageData.malformed > 0) {
             return { error: 'malformed', message: 'YouTube search returned malformed result rows' };
           }
-          takePage(pageData);
-          if (rows.length > 0) return rows;
+          if (takePage(pageData)) return { rows, stopReason: 'limit' };
+          if (rows.length > 0) return { rows, stopReason: pageData.nextCursor ? 'page-cap' : 'exhausted' };
         }
         return { error: 'page-cap', message: 'YouTube search pagination stopped before satisfying the requested limit' };
       })()
     `);
 
-        if (Array.isArray(result)) return result;
+        if (Array.isArray(result?.rows)) {
+            const { rows, stopReason } = result;
+            const status = stopReason === 'limit' || stopReason === 'exhausted' ? 'complete' : 'partial';
+            return withSearchResultMetadata(rows, limit, stopReason, status);
+        }
+        if (result?.error === 'rate-limit') {
+            throw new RateLimitError('YouTube search HTTP 429', { retryAfterSeconds: result.retryAfterSeconds });
+        }
         if (result?.error === 'auth') {
             throw new AuthRequiredError('www.youtube.com', result.message || 'Not logged in to YouTube');
         }

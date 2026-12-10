@@ -883,7 +883,12 @@ describe('executeCommand — persistent write lease release', () => {
       let finishAdapter!: () => void;
       const adapterGate = new Promise<void>((resolve) => { finishAdapter = resolve; });
       const cmd = persistentWriteCmd(async () => { await adapterGate; return [{ ok: true }]; });
-      const rejection = expect(executeCommand(cmd, {})).rejects.toThrow('timed out');
+      const rejection = expect(executeCommand(cmd, {})).rejects.toMatchObject({
+        code: 'outcome_unknown',
+        outcome: 'unknown',
+        message: expect.stringContaining('timed out'),
+        cause: expect.any(TimeoutError),
+      });
       await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
       await rejection;
 

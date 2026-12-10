@@ -143,7 +143,6 @@ describe('buildUpdateNotices', () => {
 describe('independent update schedules', () => {
   let cacheHome: string;
   afterEach(() => {
-    vi.doUnmock('node:os');
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     vi.useRealTimers();
@@ -152,10 +151,10 @@ describe('independent update schedules', () => {
 
   it.each(['npm', 'github'])('retries a failed %s lookup independently of the other cache', async (failedService) => {
     cacheHome = fs.mkdtempSync(path.join(os.tmpdir(), 'opencli-update-schedule-'));
-    vi.doMock('node:os', () => ({ ...os, homedir: () => cacheHome }));
     vi.stubEnv('CI', '');
     vi.stubEnv('CONTINUOUS_INTEGRATION', '');
     const cacheDir = path.join(cacheHome, '.opencli');
+    vi.stubEnv('OPENCLI_CONFIG_DIR', cacheDir);
     const cacheFile = path.join(cacheDir, 'update-check.json');
     fs.mkdirSync(cacheDir);
     fs.writeFileSync(cacheFile, JSON.stringify({ currentExtensionVersion: '1.0.0', extensionLastSeenAt: Date.now() }));

@@ -10,7 +10,6 @@ const fixture = await vi.hoisted(async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencli-plugin-containment-'));
   return { root, plugins: path.join(root, '.opencli', 'plugins'), repo: path.join(root, 'repository') };
 });
-vi.mock('./discovery.js', () => ({ PLUGINS_DIR: fixture.plugins }));
 vi.mock('node:child_process', () => ({
   execSync: vi.fn(),
   execFileSync: vi.fn((command, args) => {
@@ -23,7 +22,7 @@ vi.mock('node:child_process', () => ({
 import { installPlugin, uninstallPlugin, updatePlugin, readLockFile, writeLockFile } from './plugin.js';
 
 beforeEach(() => {
-  vi.stubEnv('HOME', fixture.root);
+  vi.stubEnv('OPENCLI_CONFIG_DIR', path.dirname(fixture.plugins));
   fs.rmSync(path.join(fixture.root, '.opencli'), { recursive: true, force: true });
   fs.rmSync(fixture.repo, { recursive: true, force: true });
   fs.mkdirSync(fixture.plugins, { recursive: true });

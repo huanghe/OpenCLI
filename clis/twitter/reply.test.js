@@ -6,8 +6,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { ArgumentError, CommandExecutionError } from '@jackwener/opencli/errors';
 import { getRegistry } from '@jackwener/opencli/registry';
 import { __test__ } from './reply.js';
+import * as shared from './shared.js';
+import * as thread from './thread.js';
 import { __test__ as utilsTest } from './utils.js';
-import { createPageMock } from '../test-utils.js';
+import { createPageMock as basePageMock } from '../test-utils.js';
+
+function createPageMock(results, overrides) {
+    const page = basePageMock(results, overrides);
+    return { ...page, evaluateOnce: page.evaluate };
+}
 
 describe('twitter reply command', () => {
     it('uses the dedicated reply composer for text-only replies too', async () => {
@@ -23,7 +30,7 @@ describe('twitter reply command', () => {
             text: 'text-only reply',
         });
         expect(page.goto).toHaveBeenCalledWith('https://x.com/compose/post?in_reply_to=2040254679301718161', { waitUntil: 'load', settleMs: 2500 });
-        expect(page.wait).toHaveBeenCalledWith({ selector: '[data-testid="tweetTextarea_0"]', timeout: 15 });
+        expect(page.wait).toHaveBeenCalledWith({ selector: expect.stringContaining('textarea[aria-label="Post your reply"]'), timeout: 15 });
         expect(result).toEqual([
             {
                 status: 'success',
@@ -52,7 +59,7 @@ describe('twitter reply command', () => {
         });
     });
 
-    it('reports an unconfirmed reply as temporary, without claiming nothing was posted', async () => {
+    it('reports an unconfirmed reply as unknown, without claiming nothing was posted', async () => {
         const cmd = getRegistry().get('twitter/reply');
         const page = createPageMock([
             { ok: true },
@@ -64,9 +71,10 @@ describe('twitter reply command', () => {
             url: 'https://x.com/_kop6/status/2040254679301718161',
             text: 'unconfirmed',
         })).rejects.toMatchObject({
-            name: 'TimeoutError',
-            code: 'TIMEOUT',
-            exitCode: 75,
+            name: 'WriteOutcomeUnknownError',
+            code: 'outcome_unknown',
+            exitCode: 1,
+            outcome: 'unknown',
             hint: expect.stringContaining('may already be live'),
         });
     });
@@ -92,7 +100,7 @@ describe('twitter reply command', () => {
             image: imagePath,
         });
         expect(page.goto).toHaveBeenCalledWith('https://x.com/compose/post?in_reply_to=2040254679301718161', { waitUntil: 'load', settleMs: 2500 });
-        expect(page.wait).toHaveBeenNthCalledWith(1, { selector: '[data-testid="tweetTextarea_0"]', timeout: 15 });
+        expect(page.wait).toHaveBeenNthCalledWith(1, { selector: expect.stringContaining('textarea[aria-label="Post your reply"]'), timeout: 15 });
         expect(page.wait).toHaveBeenNthCalledWith(2, { selector: 'input[type="file"][data-testid="fileInput"]', timeout: 20 });
         expect(setFileInput).toHaveBeenCalledWith([imagePath], 'input[type="file"][data-testid="fileInput"]');
         expect(result).toEqual([
@@ -167,9 +175,137 @@ describe('twitter reply command', () => {
         expect(page.goto).toHaveBeenNthCalledWith(1, 'https://x.com/compose/post?in_reply_to=2040254679301718161', { waitUntil: 'load', settleMs: 2500 });
         expect(page.goto).toHaveBeenNthCalledWith(2, url, { waitUntil: 'load', settleMs: 2500 });
         expect(page.evaluate.mock.calls[0][0]).toContain('[data-testid="reply"]');
-        expect(wait).toHaveBeenLastCalledWith({ selector: '[data-testid="tweetTextarea_0"]', timeout: 15 });
+        expect(wait).toHaveBeenLastCalledWith({ selector: expect.stringContaining('textarea[aria-label="Post your reply"]'), timeout: 15 });
         expect(result).toEqual([{ status: 'success', message: 'Reply posted successfully.', text: 'fallback reply' }]);
     });
+    const nativeReplyText = 'A reply with curly quotes ’ and an em dash —.';
+    const targetId = '2040254679301718161';
+    const targetUrl = `https://x.com/_kop6/status/${targetId}`;
+    const nativeForm = '<form><textarea aria-label="Post your reply"></textarea><button type="button" disabled>Reply</button></form>';
+
+    function nativeReplyPage({ fallback = false, blocked = false, toasts = 'Your post was sent.', permalink = true } = {}) {
+        const cmd = getRegistry().get('twitter/reply');
+        const unrelatedPost = '<article><a href="/other/status/123"><time>Now</time></a><button data-testid="reply">Reply</button></article>';
+        const root = `<form><textarea aria-label="What's happening?"></textarea><button type="button">Post</button></form>`;
+        const dom = new JSDOM(`<!doctype html><body>${unrelatedPost}${root}${fallback ? '' : `<div role="dialog">${nativeForm}</div>`}</body>`, {
+            url: fallback ? targetUrl : `https://x.com/compose/post?in_reply_to=${targetId}`,
+            runScripts: 'outside-only',
+        });
+        const { document } = dom.window;
+        dom.window.HTMLElement.prototype.getClientRects = () => [{ width: 10, height: 10 }];
+        const unrelatedClick = vi.fn();
+        document.querySelector('[data-testid="reply"]').addEventListener('click', unrelatedClick);
+        document.querySelector('form button').addEventListener('click', unrelatedClick);
+        const sent = vi.fn();
+        document.addEventListener('input', event => {
+            if (event.target.matches('textarea[aria-label="Post your reply"]')) {
+                event.target.form.querySelector('button').disabled = false;
+            }
+        });
+        document.addEventListener('click', event => {
+            if (event.target.textContent !== 'Reply' || !event.target.form?.querySelector('textarea[aria-label="Post your reply"]')) return;
+            sent(event.target.form.querySelector('textarea').value);
+            if (toasts !== null) {
+                const link = permalink ? '<a href="/me/status/456">View</a>' : '';
+                document.body.insertAdjacentHTML('beforeend', `<div role="status">${toasts}${link}</div>`);
+            }
+        });
+        dom.window.setTimeout = (callback, delay) => {
+            if (fallback && delay === 500 && !blocked && !document.querySelector('textarea[aria-label="Post your reply"]')) {
+                document.body.insertAdjacentHTML('beforeend', nativeForm);
+            }
+            callback();
+            return 0;
+        };
+        const wait = vi.fn(async ({ selector }) => {
+            if (!document.querySelector(selector)) throw new Error('Selector not found');
+        });
+        const page = createPageMock([], { wait, evaluate: vi.fn(async script => dom.window.eval(script)) });
+        return { run: () => cmd.func(page, { url: targetUrl, text: nativeReplyText }), sent, unrelatedClick, page };
+    }
+
+    it('submits native textarea text through its own form and reads the fresh status', async () => {
+        const { run, sent, unrelatedClick, page } = nativeReplyPage();
+        await expect(run()).resolves.toEqual([
+            { status: 'success', message: 'Reply posted successfully.', text: nativeReplyText, url: 'https://x.com/me/status/456' },
+        ]);
+        expect(page.goto).toHaveBeenCalledTimes(1);
+        expect(sent).toHaveBeenCalledExactlyOnceWith(nativeReplyText);
+        expect(unrelatedClick).not.toHaveBeenCalled();
+    });
+
+    it('recognizes a fresh localized confirmation and never replays the submit click', async () => {
+        const { run, sent, page } = nativeReplyPage({ toasts: '返信を送信しました' });
+        const evaluateOnce = page.evaluateOnce;
+        page.evaluateOnce = vi.fn(async script => {
+            await evaluateOnce(script);
+            throw new Error('Connection lost after clicking Reply');
+        });
+        await expect(run()).resolves.toMatchObject([{ status: 'success', url: 'https://x.com/me/status/456' }]);
+        expect(page.evaluateOnce).toHaveBeenCalledTimes(1);
+        expect(sent).toHaveBeenCalledExactlyOnceWith(nativeReplyText);
+    });
+
+    it('returns a confirmed reply without waiting for an optional permalink', async () => {
+        const who = vi.spyOn(shared, 'resolveLoggedInTwitterUser').mockRejectedValue(new Error('Readback unavailable'));
+        try {
+            const { run, sent } = nativeReplyPage({ permalink: false });
+            await expect(run()).resolves.toEqual([
+                { status: 'success', message: 'Reply posted successfully.', text: nativeReplyText },
+            ]);
+            expect(who).not.toHaveBeenCalled();
+            expect(sent).toHaveBeenCalledExactlyOnceWith(nativeReplyText);
+        } finally {
+            who.mockRestore();
+        }
+    });
+
+    it('recovers a reply permalink by checking the original post, author and text', async () => {
+        const id = String(BigInt(Date.now() + 1000 - 1288834974657) << 22n);
+        const reply = { id, in_reply_to: targetId, author: 'me', text: nativeReplyText, url: 'https://x.com/me/status/' + id };
+        const who = vi.spyOn(shared, 'resolveLoggedInTwitterUser').mockResolvedValue({ screenName: 'me' });
+        const read = vi.spyOn(thread, 'readTwitterThread').mockResolvedValue([
+            { ...reply, author: 'someone-else' }, { ...reply, in_reply_to: 'another-parent' },
+            { ...reply, text: 'different' }, { ...reply, id: '1' }, reply,
+        ]);
+        try {
+            const { run, sent } = nativeReplyPage({ toasts: null });
+            await expect(run()).resolves.toMatchObject([{ status: 'success', url: reply.url }]);
+            expect(read).toHaveBeenCalledWith(expect.anything(), { 'tweet-id': targetId, limit: 100 }, { maxPages: 1 });
+            expect(sent).toHaveBeenCalledExactlyOnceWith(nativeReplyText);
+        } finally {
+            who.mockRestore();
+            read.mockRestore();
+        }
+    });
+
+    it('returns an unknown outcome after one click when X supplies no confirmation', async () => {
+        const { run, sent } = nativeReplyPage({ toasts: null });
+        await expect(run()).rejects.toMatchObject({ outcome: 'unknown', code: 'outcome_unknown' });
+        expect(sent).toHaveBeenCalledExactlyOnceWith(nativeReplyText);
+    });
+
+    it('waits for a delayed inline reply editor without clicking another post', async () => {
+        const { run, sent, unrelatedClick, page } = nativeReplyPage({ fallback: true });
+        await expect(run()).resolves.toMatchObject([{ status: 'success' }]);
+        expect(page.goto).toHaveBeenCalledTimes(2);
+        expect(sent).toHaveBeenCalledExactlyOnceWith(nativeReplyText);
+        expect(unrelatedClick).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when the target reply editor is unavailable', async () => {
+        const { run, sent, unrelatedClick } = nativeReplyPage({ fallback: true, blocked: true });
+        await expect(run()).rejects.toThrow('Could not find the reply button on the target tweet');
+        expect(sent).not.toHaveBeenCalled();
+        expect(unrelatedClick).not.toHaveBeenCalled();
+    });
+
+    it('does not classify a failed-to-send status as successful', async () => {
+        const { run, sent } = nativeReplyPage({ toasts: 'Your post was not sent. Try again.' });
+        await expect(run()).rejects.toThrow('Your post was not sent');
+        expect(sent).toHaveBeenCalledTimes(1);
+    });
+
     it('treats an X success toast as success after a Promise was collected error', async () => {
         const cmd = getRegistry().get('twitter/reply');
         expect(cmd?.func).toBeTypeOf('function');
@@ -202,7 +338,7 @@ describe('twitter reply command', () => {
     // submit evidence is tested instead of just trusting mocked evaluate rows.
     const runReplyAgainstDom = async (html, text, { afterClickHtml = '' } = {}) => {
         const cmd = getRegistry().get('twitter/reply');
-        const dom = new JSDOM(`<!doctype html><body><button data-testid="tweetButton">Reply</button>${html}</body>`, {
+        const dom = new JSDOM(`<!doctype html><body><form><div data-testid="tweetTextarea_0" contenteditable="true"></div><button type="button" data-testid="tweetButton">Reply</button></form>${html}</body>`, {
             url: 'https://x.com/compose/post?in_reply_to=2040254679301718161',
             runScripts: 'outside-only',
         });
@@ -215,7 +351,10 @@ describe('twitter reply command', () => {
         const page = createPageMock([], {
             evaluate: vi.fn((script) => {
                 evaluateCount += 1;
-                if (evaluateCount === 1) return Promise.resolve({ ok: true });
+                if (evaluateCount === 1) {
+                    dom.window.document.querySelector('[contenteditable]').textContent = text;
+                    return Promise.resolve({ ok: true });
+                }
                 if (evaluateCount === 2) {
                     const result = dom.window.eval(script);
                     if (afterClickHtml) {
@@ -235,10 +374,11 @@ describe('twitter reply command', () => {
 
     it('does not report reply success from a cleared composer without a fresh toast', async () => {
         await expect(runReplyAgainstDom('', 'cleared reply')).rejects.toMatchObject({
-            name: 'TimeoutError',
-            code: 'TIMEOUT',
-            exitCode: 75,
-            hint: expect.stringContaining('Reply submission did not complete before timeout.'),
+            name: 'WriteOutcomeUnknownError',
+            code: 'outcome_unknown',
+            exitCode: 1,
+            outcome: 'unknown',
+            hint: expect.stringContaining('Check the original tweet'),
         });
     });
 
@@ -248,10 +388,11 @@ describe('twitter reply command', () => {
         `;
 
         await expect(runReplyAgainstDom(oldToast, 'old reply toast')).rejects.toMatchObject({
-            name: 'TimeoutError',
-            code: 'TIMEOUT',
-            exitCode: 75,
-            hint: expect.stringContaining('Reply submission did not complete before timeout.'),
+            name: 'WriteOutcomeUnknownError',
+            code: 'outcome_unknown',
+            exitCode: 1,
+            outcome: 'unknown',
+            hint: expect.stringContaining('Check the original tweet'),
         });
     });
 
@@ -318,7 +459,7 @@ describe('twitter reply command', () => {
         await expect(cmd.func(page, {
             url: 'https://x.com/_kop6/status/2040254679301718161?s=20',
             text: 'bad reply url',
-        })).rejects.toThrow('malformed status url');
+        })).rejects.toMatchObject({ outcome: 'unknown', cause: { message: expect.stringContaining('malformed status url') } });
     });
 
     it('rejects using --image and --image-url together', async () => {

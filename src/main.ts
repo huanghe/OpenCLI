@@ -94,7 +94,7 @@ if (getCompIdx !== -1) {
 // ── Full startup path ───────────────────────────────────────────────────
 // Dynamic imports: these are deferred so the fast path above never pays the cost.
 try {
-  const { discoverClis, discoverPlugins, ensureUserCliCompatShims, ensureUserAdapters } = await import('./discovery.js');
+  const { discoverCliDirectory, discoverPlugins, ensureUserCliCompatShims, ensureUserAdapters } = await import('./discovery.js');
   const { getCompletions } = await import('./completion.js');
   const { runCli } = await import('./cli.js');
   const { emitHook } = await import('./hooks.js');
@@ -111,16 +111,16 @@ try {
   //    user-CLI discovery MUST run after built-in discovery to preserve the
   //    intended override order (user adapters override built-in ones).
   //  - discoverPlugins runs last: plugins may override both built-in and user CLIs.
-  const skipUserDiscovery = argv[0] === 'convention-audit';
-  if (skipUserDiscovery) {
-    await discoverClis(BUILTIN_CLIS);
+  let builtinManifest;
+  if (argv[0] === 'convention-audit') {
+    builtinManifest = await discoverCliDirectory(BUILTIN_CLIS);
   } else {
-    const [, ,] = await Promise.all([
+    [, , builtinManifest] = await Promise.all([
       ensureUserCliCompatShims(),
       ensureUserAdapters(),
-      discoverClis(BUILTIN_CLIS),
+      discoverCliDirectory(BUILTIN_CLIS),
     ]);
-    await discoverClis(USER_CLIS);
+    await discoverCliDirectory(USER_CLIS);
     await discoverPlugins();
   }
 
@@ -149,15 +149,11 @@ try {
   }
 
   // Preserve literal leading-dash adapter arguments; browser options are parsed by Commander.
-  const { escapeLeadingDashPositional } = await import('./cli-argv-preprocess.js');
-  try {
-    const manifestPath = getCliManifestPath(BUILTIN_CLIS);
-    if (fs.existsSync(manifestPath)) {
-      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
-      if (Array.isArray(manifest)) process.argv.splice(2, process.argv.length - 2,
-        ...escapeLeadingDashPositional(process.argv.slice(2), manifest));
-    }
-  } catch { /* manifest unavailable; parse the original arguments */ }
+  if (builtinManifest) {
+    const { escapeLeadingDashPositional } = await import('./cli-argv-preprocess.js');
+    process.argv.splice(2, process.argv.length - 2,
+      ...escapeLeadingDashPositional(process.argv.slice(2), builtinManifest));
+  }
 
   await emitHook('onStartup', { command: '__startup__', args: {} });
   await runCli(BUILTIN_CLIS, USER_CLIS);

@@ -52,7 +52,7 @@ describe('daemon-client', () => {
   });
 
   it('fetchDaemonStatus returns null on network failure', async () => {
-    vi.mocked(fetch).mockRejectedValue(new Error('ECONNREFUSED'));
+    vi.mocked(fetch).mockRejectedValue(Object.assign(new Error('fetch failed'), { cause: { code: 'ECONNREFUSED' } }));
 
     await expect(fetchDaemonStatus()).resolves.toBeNull();
   });
@@ -72,9 +72,25 @@ describe('daemon-client', () => {
   });
 
   it('getDaemonHealth returns stopped when daemon is not reachable', async () => {
-    vi.mocked(fetch).mockRejectedValue(new Error('ECONNREFUSED'));
+    vi.mocked(fetch).mockRejectedValue(Object.assign(new Error('fetch failed'), { cause: { code: 'ECONNREFUSED' } }));
 
     await expect(getDaemonHealth()).resolves.toEqual({ state: 'stopped', status: null });
+  });
+
+  it.each([
+    [new DOMException('deadline expired', 'TimeoutError'), 'timeout'],
+    [new Error('connect failed', { cause: { code: 'EPERM' } }), 'permission-denied'],
+  ])('reports daemon probe failures separately from a stopped daemon', async (error, reason) => {
+    vi.mocked(fetch).mockRejectedValue(error);
+    await expect(getDaemonHealth()).resolves.toMatchObject({ state: 'probe-failed', failure: { reason } });
+  });
+
+  it('reports an unexpected server on the daemon port', async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    await expect(getDaemonHealth()).resolves.toMatchObject({
+      state: 'probe-failed',
+      failure: { reason: 'unexpected-response' },
+    });
   });
 
   it('getDaemonHealth returns no-extension when daemon is running but extension disconnected', async () => {

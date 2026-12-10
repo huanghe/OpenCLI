@@ -3,7 +3,7 @@
  * Read rendered notes first and fall back to the active AI search store if the feed collapses.
  * Ref: https://github.com/jackwener/opencli/issues/10
  */
-import { cli, Strategy } from '@jackwener/opencli/registry';
+import { cli, Strategy, withSearchResultMetadata } from '@jackwener/opencli/registry';
 import { ArgumentError, AuthRequiredError, CliError, CommandExecutionError, EmptyResultError, TimeoutError } from '@jackwener/opencli/errors';
 import { log } from '@jackwener/opencli/logger';
 import { PINIA_ACCESS_JS } from './pinia-helpers.js';
@@ -1216,18 +1216,24 @@ export async function runSearch(page, kwargs, siteConfig = XHS_SEARCH_SITE) {
         const rows = harvest.rows
             .filter((item) => item.title)
             .slice(0, limit);
+        const { stopReason, cardCount } = harvest.diag;
+        const exhausted = stopReason === 'site-exhausted' || stopReason === 'exhausted';
         if (rows.length === 0) {
-            throw new EmptyResultError(`${site} search`, 'No usable notes were rendered for this query.');
+            if (exhausted && cardCount === 0 && harvest.rows.length === 0) {
+                throw new EmptyResultError(`${site} search`, 'No usable notes were rendered for this query.');
+            }
+            throw new CommandExecutionError(`${displayName} search could not collect usable notes (stopped at ${stopReason}).`);
         }
-        if (rows.length < limit && harvest.diag.stopReason !== 'target') {
-            log.warn(`${displayName} search returned ${rows.length} of ${limit} requested results (stopped at ${harvest.diag.stopReason}).`);
+        if (rows.length < limit && stopReason !== 'target') {
+            log.warn(`${displayName} search returned ${rows.length} of ${limit} requested results (stopped at ${stopReason}).`);
         }
-        return rows
-            .map((item, i) => ({
-                rank: i + 1,
-                ...item,
-                published_at: noteIdToDate(item.url),
-            }));
+        const ranked = rows.map((item, i) => ({
+            rank: i + 1,
+            ...item,
+            published_at: noteIdToDate(item.url),
+        }));
+        if (rows.length >= limit) return withSearchResultMetadata(ranked, limit, 'limit', 'complete');
+        return withSearchResultMetadata(ranked, limit, exhausted ? 'exhausted' : stopReason, exhausted ? 'complete' : 'partial');
     }
     catch (err) {
         if (err instanceof CliError)

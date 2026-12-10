@@ -194,7 +194,7 @@ export async function ensureBrowserBridgeReady(
     return health;
   }
 
-  if (!isStale && health.state === 'profile-required') {
+  if (!isStale && (health.state === 'profile-required' || health.state === 'probe-failed')) {
     throw browserConnectErrorFromHealth(health, contextId);
   }
 
@@ -267,6 +267,13 @@ function browserConnectErrorFromHealth(health: DaemonHealth, contextId?: string)
       `Browser profile "${label}" is not connected`,
       'Open the matching Chrome profile and make sure the OpenCLI extension is enabled, or choose another profile with opencli profile use <name>.',
       'profile-disconnected',
+    );
+  }
+  if (health.state === 'probe-failed') {
+    return new BrowserConnectError(
+      health.failure.message,
+      'Check whether the daemon port is reachable and serving OpenCLI. Run opencli doctor for details.',
+      'command-failed',
     );
   }
   if (health.state === 'no-extension') {

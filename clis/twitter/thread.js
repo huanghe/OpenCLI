@@ -124,6 +124,62 @@ export const __test__ = {
     parseTweetDetail,
     buildTweetDetailUrl,
 };
+export async function readTwitterThread(page, kwargs, { maxPages = 5 } = {}) {
+    let tweetId = kwargs['tweet-id'];
+    const urlMatch = tweetId.match(/\/status\/(\d+)/);
+    if (urlMatch)
+        tweetId = urlMatch[1];
+    // Cookie context auto-established by framework pre-nav (Strategy.COOKIE + domain).
+    // Read CSRF token directly from the cookie store via CDP — zero page.evaluate round-trip.
+    const cookies = await page.getCookies({ url: 'https://x.com' });
+    const ct0 = cookies.find((c) => c.name === 'ct0')?.value || null;
+    if (!ct0)
+        throw new AuthRequiredError('x.com', 'Not logged into x.com (no ct0 cookie)');
+    // Ensure we are on the x.com origin before resolving bundles or issuing
+    // authenticated same-origin GraphQL requests (a reused/reset tab can sit
+    // on about:blank, where relative fetches throw `Failed to parse URL` and
+    // cross-origin fetches fail CORS).
+    const origin = unwrapBrowserResult(await page.evaluate('window.location.origin'));
+    if (origin !== 'https://x.com') {
+        await page.goto('https://x.com', { waitUntil: 'load', settleMs: 1000 });
+    }
+    const operation = await resolveTwitterOperationMetadata(page, 'TweetDetail', TWEET_DETAIL_OPERATION);
+    // Build auth headers in TypeScript
+    const headers = JSON.stringify({
+        'Authorization': `Bearer ${decodeURIComponent(TWITTER_BEARER_TOKEN)}`,
+        'X-Csrf-Token': ct0,
+        'X-Twitter-Auth-Type': 'OAuth2Session',
+        'X-Twitter-Active-User': 'yes',
+    });
+    // Paginate — fetch in browser, parse in TypeScript
+    const allTweets = [];
+    const seen = new Set();
+    let cursor = null;
+    for (let i = 0; i < maxPages; i++) {
+        const apiUrl = buildTweetDetailUrl(tweetId, cursor, operation);
+        // Browser-side: fetch + JSON parse with HTML-as-JSON sniffer so a
+        // login wall / WAF page surfaces as a structured LoginWallError
+        // instead of `SyntaxError: Unexpected token '<'`.
+        const data = throwIfLoginWall(await page.evaluate(`async () => {
+    ${BROWSER_JSON_SNIFF_FN}
+    return await fetchJsonOrLoginWall(${JSON.stringify(apiUrl)}, { headers: ${headers}, credentials: 'include' });
+  }`), { url: apiUrl });
+        if (data?.error) {
+            if (allTweets.length === 0)
+                throw createTwitterApiError('TweetDetail', data.error, undefined, { retryAfter: data.retryAfter });
+            break;
+        }
+        // TypeScript-side: type-safe parsing + cursor extraction
+        const { tweets, nextCursor } = parseTweetDetail(data, seen);
+        allTweets.push(...tweets);
+        if (!nextCursor || nextCursor === cursor)
+            break;
+        cursor = nextCursor;
+    }
+    const trimmed = allTweets.slice(0, kwargs.limit);
+    return applyTopByEngagement(trimmed, kwargs['top-by-engagement']);
+}
+
 // ── CLI definition ────────────────────────────────────────────────────
 cli({
     site: 'twitter',
@@ -139,59 +195,5 @@ cli({
         { name: 'top-by-engagement', type: 'int', default: 0, help: 'When set to N>0, re-rank the thread by weighted engagement (likes×1 + retweets×3 + replies×2 + bookmarks×5 + log10(views+1)×0.5) and return the top N. Default 0 keeps the conversation\'s structural ordering.' },
     ],
     columns: ['id', 'author', 'author_avatar', 'bio', 'text', 'likes', 'retweets', 'views', 'url', 'has_media', 'media_urls', 'media_posters', 'media_durations', 'card', 'quoted_tweet', 'author_verified'],
-    func: async (page, kwargs) => {
-        let tweetId = kwargs['tweet-id'];
-        const urlMatch = tweetId.match(/\/status\/(\d+)/);
-        if (urlMatch)
-            tweetId = urlMatch[1];
-        // Cookie context auto-established by framework pre-nav (Strategy.COOKIE + domain).
-        // Read CSRF token directly from the cookie store via CDP — zero page.evaluate round-trip.
-        const cookies = await page.getCookies({ url: 'https://x.com' });
-        const ct0 = cookies.find((c) => c.name === 'ct0')?.value || null;
-        if (!ct0)
-            throw new AuthRequiredError('x.com', 'Not logged into x.com (no ct0 cookie)');
-        // Ensure we are on the x.com origin before resolving bundles or issuing
-        // authenticated same-origin GraphQL requests (a reused/reset tab can sit
-        // on about:blank, where relative fetches throw `Failed to parse URL` and
-        // cross-origin fetches fail CORS).
-        const origin = unwrapBrowserResult(await page.evaluate('window.location.origin'));
-        if (origin !== 'https://x.com') {
-            await page.goto('https://x.com', { waitUntil: 'load', settleMs: 1000 });
-        }
-        const operation = await resolveTwitterOperationMetadata(page, 'TweetDetail', TWEET_DETAIL_OPERATION);
-        // Build auth headers in TypeScript
-        const headers = JSON.stringify({
-            'Authorization': `Bearer ${decodeURIComponent(TWITTER_BEARER_TOKEN)}`,
-            'X-Csrf-Token': ct0,
-            'X-Twitter-Auth-Type': 'OAuth2Session',
-            'X-Twitter-Active-User': 'yes',
-        });
-        // Paginate — fetch in browser, parse in TypeScript
-        const allTweets = [];
-        const seen = new Set();
-        let cursor = null;
-        for (let i = 0; i < 5; i++) {
-            const apiUrl = buildTweetDetailUrl(tweetId, cursor, operation);
-            // Browser-side: fetch + JSON parse with HTML-as-JSON sniffer so a
-            // login wall / WAF page surfaces as a structured LoginWallError
-            // instead of `SyntaxError: Unexpected token '<'`.
-            const data = throwIfLoginWall(await page.evaluate(`async () => {
-        ${BROWSER_JSON_SNIFF_FN}
-        return await fetchJsonOrLoginWall(${JSON.stringify(apiUrl)}, { headers: ${headers}, credentials: 'include' });
-      }`), { url: apiUrl });
-            if (data?.error) {
-                if (allTweets.length === 0)
-                    throw createTwitterApiError('TweetDetail', data.error, undefined, { retryAfter: data.retryAfter });
-                break;
-            }
-            // TypeScript-side: type-safe parsing + cursor extraction
-            const { tweets, nextCursor } = parseTweetDetail(data, seen);
-            allTweets.push(...tweets);
-            if (!nextCursor || nextCursor === cursor)
-                break;
-            cursor = nextCursor;
-        }
-        const trimmed = allTweets.slice(0, kwargs.limit);
-        return applyTopByEngagement(trimmed, kwargs['top-by-engagement']);
-    },
+    func: readTwitterThread,
 });

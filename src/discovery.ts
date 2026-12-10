@@ -101,31 +101,36 @@ export async function ensureUserAdapters(): Promise<void> {
  * Uses pre-compiled manifest when available for instant startup.
  */
 export async function discoverClis(...dirs: string[]): Promise<void> {
-  // Fast path: try manifest first (production / post-build)
   for (const dir of dirs) {
-    const manifestPath = getCliManifestPath(dir);
-    try {
-      await fs.promises.access(manifestPath);
-      const loaded = await loadFromManifest(manifestPath, dir);
-      if (loaded) {
-        await warnIgnoredYamlAdaptersInCliRoot(dir, loaded.manifestFiles);
-        continue; // Skip filesystem scan only when manifest is usable
-      }
-    } catch {
-      // Fall through to filesystem scan
-    }
-    await discoverClisFromFs(dir);
+    await discoverCliDirectory(dir);
   }
+}
+
+/** Discover a command directory and return the manifest used, if available. */
+export async function discoverCliDirectory(dir: string): Promise<ManifestEntry[] | undefined> {
+  const manifestPath = getCliManifestPath(dir);
+  try {
+    await fs.promises.access(manifestPath);
+    const loaded = await loadFromManifest(manifestPath, dir);
+    if (loaded) {
+      await warnIgnoredYamlAdaptersInCliRoot(dir, loaded.manifestFiles);
+      return loaded.manifest;
+    }
+  } catch {
+    // Fall through to filesystem scan.
+  }
+  await discoverClisFromFs(dir);
 }
 
 /**
  * Fast-path: register commands from pre-compiled manifest.
  * TS modules are deferred — loaded lazily on first execution.
  */
-async function loadFromManifest(manifestPath: string, clisDir: string): Promise<{ manifestFiles: Set<string> } | null> {
+async function loadFromManifest(manifestPath: string, clisDir: string): Promise<{ manifest: ManifestEntry[]; manifestFiles: Set<string> } | null> {
   try {
     const raw = await fs.promises.readFile(manifestPath, 'utf-8');
     const manifest = JSON.parse(raw) as ManifestEntry[];
+    if (!Array.isArray(manifest)) throw new Error('Expected the command manifest to be an array.');
     const manifestFiles = new Set<string>();
     for (const entry of manifest) {
       if (!entry.modulePath) continue;
@@ -156,7 +161,7 @@ async function loadFromManifest(manifestPath: string, clisDir: string): Promise<
       // normalizeCommand inside registerCommand handles strategy → browser/navigateBefore
       registerCommand(cmd);
     }
-    return { manifestFiles };
+    return { manifest, manifestFiles };
   } catch (err) {
     log.warn(`Failed to load manifest ${manifestPath}: ${getErrorMessage(err)}`);
     return null;
