@@ -56,8 +56,14 @@ export interface BrowserProfileStatus {
   lastSeenAt?: number;
 }
 
+export interface DaemonProbeFailure {
+  reason: 'timeout' | 'unexpected-response' | 'permission-denied' | 'connection-failed';
+  message: string;
+}
+
 export type DaemonHealth =
   | { state: 'stopped'; status: null }
+  | { state: 'probe-failed'; status: null; failure: DaemonProbeFailure }
   | { state: 'no-extension'; status: DaemonStatus }
   | { state: 'profile-required'; status: DaemonStatus }
   | { state: 'profile-disconnected'; status: DaemonStatus }
@@ -65,42 +71,80 @@ export type DaemonHealth =
 
 export async function requestDaemon(pathname: string, init?: RequestInit & { timeout?: number }): Promise<Response> {
   assertSupportedDaemonPortEnv();
-  const { timeout = 2000, headers, ...rest } = init ?? {};
+  const { timeout = 2000, headers, signal, ...rest } = init ?? {};
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
     return await fetch(`${DAEMON_URL}${pathname}`, {
       ...rest,
       headers: { ...OPENCLI_HEADERS, ...headers },
-      signal: controller.signal,
+      signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
     });
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function fetchDaemonStatus(opts?: { timeout?: number; contextId?: string; preferredContextId?: string }): Promise<DaemonStatus | null> {
+type StatusOptions = { timeout?: number; contextId?: string; preferredContextId?: string };
+
+function probeFailure(err: unknown, readingBody: boolean): DaemonHealth & { status: null } {
+  const error = err as (Error & { code?: string; cause?: { code?: string } }) | null;
+  const code = error?.cause?.code ?? error?.code;
+  if (code === 'ECONNREFUSED') return { state: 'stopped', status: null };
+
+  let failure: DaemonProbeFailure;
+  if (error?.name === 'TimeoutError' || error?.name === 'AbortError' || code === 'UND_ERR_CONNECT_TIMEOUT') {
+    failure = { reason: 'timeout', message: 'Timed out while checking the OpenCLI daemon.' };
+  } else if (code === 'EPERM' || code === 'EACCES') {
+    failure = { reason: 'permission-denied', message: 'Permission denied while connecting to the OpenCLI daemon.' };
+  } else if (readingBody || code === 'HPE_INVALID_CONSTANT' || code === 'UND_ERR_SOCKET') {
+    failure = { reason: 'unexpected-response', message: 'The daemon port did not return a valid OpenCLI status response.' };
+  } else {
+    failure = { reason: 'connection-failed', message: 'Could not connect to the OpenCLI daemon port.' };
+  }
+  return { state: 'probe-failed', status: null, failure };
+}
+
+export async function getDaemonHealth(opts?: StatusOptions): Promise<DaemonHealth> {
+  let readingBody = false;
   try {
     const query = new URLSearchParams({
       ...(opts?.contextId ? { contextId: opts.contextId } : {}),
       ...(opts?.preferredContextId ? { preferredContextId: opts.preferredContextId } : {}),
     }).toString();
-    const res = await requestDaemon(`/status${query ? `?${query}` : ''}`, { timeout: opts?.timeout ?? 2000 });
-    if (!res.ok) return null;
-    return await res.json() as DaemonStatus;
+    const timeout = opts?.timeout ?? 2000;
+    const res = await requestDaemon(`/status${query ? `?${query}` : ''}`, {
+      timeout,
+      // Keep the deadline active while reading the body, beyond the fetch response headers.
+      signal: AbortSignal.timeout(timeout),
+    });
+    if (!res.ok) {
+      return {
+        state: 'probe-failed',
+        status: null,
+        failure: {
+          reason: 'unexpected-response',
+          message: `The daemon port returned HTTP ${res.status} for /status.`,
+        },
+      };
+    }
+    readingBody = true;
+    const status = await res.json() as DaemonStatus | null;
+    if (status?.ok !== true || !Number.isInteger(status.pid) || status.pid <= 0 || typeof status.extensionConnected !== 'boolean') {
+      return probeFailure(null, readingBody);
+    }
+    if (status.profileRequired) return { state: 'profile-required', status };
+    if (status.profileDisconnected) return { state: 'profile-disconnected', status };
+    if (!status.extensionConnected) return { state: 'no-extension', status };
+    return { state: 'ready', status };
   } catch (err) {
     if (err instanceof UnsupportedDaemonPortEnvError) throw err;
-    return null;
+    return probeFailure(err, readingBody);
   }
 }
 
-export async function getDaemonHealth(opts?: { timeout?: number; contextId?: string; preferredContextId?: string }): Promise<DaemonHealth> {
-  const status = await fetchDaemonStatus(opts);
-  if (!status) return { state: 'stopped', status: null };
-  if (status.profileRequired) return { state: 'profile-required', status };
-  if (status.profileDisconnected) return { state: 'profile-disconnected', status };
-  if (!status.extensionConnected) return { state: 'no-extension', status };
-  return { state: 'ready', status };
+export async function fetchDaemonStatus(opts?: StatusOptions): Promise<DaemonStatus | null> {
+  return (await getDaemonHealth(opts)).status;
 }
 
 export async function requestDaemonShutdown(opts?: { timeout?: number }): Promise<boolean> {

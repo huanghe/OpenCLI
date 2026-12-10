@@ -24,7 +24,7 @@ function readyHealth(): DaemonHealth {
   return { state: 'ready', status: status(true) };
 }
 
-function notReadyHealth(state: Exclude<DaemonHealth['state'], 'ready'>): DaemonHealth {
+function notReadyHealth(state: Exclude<DaemonHealth['state'], 'ready' | 'probe-failed'>): DaemonHealth {
   if (state === 'stopped') return { state: 'stopped', status: null };
   return { state, status: status(false) };
 }

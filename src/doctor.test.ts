@@ -178,6 +178,16 @@ describe('doctor report rendering', () => {
     expect(text).toContain('Daemon connectivity is unstable.');
   });
 
+  it('distinguishes a bad daemon status response from a daemon that is stopped', async () => {
+    const failure = { reason: 'unexpected-response', message: 'The daemon port returned HTTP 404 for /status.' };
+    mockGetDaemonHealth.mockResolvedValueOnce({ state: 'probe-failed', status: null, failure });
+
+    const report = await runBrowserDoctor();
+    expect(report.daemonProbeFailure).toEqual(failure);
+    expect(renderBrowserDoctorReport(report)).toContain('Daemon: status unavailable');
+    expect(report.issues).toContain(failure.message);
+  });
+
   it('reports daemon not running when connectivity fails and daemon stays stopped', async () => {
     mockSendCommand.mockRejectedValueOnce(new Error('Could not start daemon'));
     mockGetDaemonHealth.mockResolvedValueOnce({ state: 'stopped', status: null });

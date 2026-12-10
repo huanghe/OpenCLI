@@ -10,7 +10,7 @@ import { getDaemonHealth } from './browser/daemon-transport.js';
 import { getErrorMessage } from './errors.js';
 import { getRuntimeLabel } from './runtime-detect.js';
 import { getCachedLatestExtensionVersion } from './update-check.js';
-import type { BrowserProfileStatus } from './browser/daemon-transport.js';
+import type { BrowserProfileStatus, DaemonProbeFailure } from './browser/daemon-transport.js';
 import { aliasForContextId, loadProfileConfig, profileRouteParams, resolveProfileSelection } from './browser/profile.js';
 import { formatDaemonVersion, isDaemonStale, staleDaemonIssue } from './browser/daemon-version.js';
 import { findShadowedUserAdapters, formatAdapterShadowIssue, type AdapterShadow } from './adapter-shadow.js';
@@ -61,6 +61,7 @@ export type ConnectivityResult = {
 export type DoctorReport = {
   cliVersion?: string;
   daemonRunning: boolean;
+  daemonProbeFailure?: DaemonProbeFailure;
   daemonFlaky?: boolean;
   daemonStale?: boolean;
   daemonVersion?: string;
@@ -108,9 +109,10 @@ export async function runBrowserDoctor(opts: DoctorOptions = {}): Promise<Doctor
   // profile selection like command dispatch does, so a configured default is
   // arbitrated instead of read as multi-profile ambiguity (#2259).
   const health = await getDaemonHealth(profileRouteParams(resolveProfileSelection()));
-  const daemonRunning = health.state !== 'stopped';
+  const daemonRunning = health.status !== null;
+  const daemonProbeFailure = health.state === 'probe-failed' ? health.failure : undefined;
   const extensionConnected = health.state === 'ready';
-  const daemonFlaky = connectivity.ok && !daemonRunning;
+  const daemonFlaky = connectivity.ok && health.state === 'stopped';
   const extensionFlaky = connectivity.ok && daemonRunning && !extensionConnected;
   const daemonStale = isDaemonStale(health.status, opts.cliVersion);
   const profiles = health.status?.profiles;
@@ -119,7 +121,9 @@ export async function runBrowserDoctor(opts: DoctorOptions = {}): Promise<Doctor
   const adapterShadows = findShadowedUserAdapters();
 
   const issues: string[] = [];
-  if (daemonFlaky) {
+  if (daemonProbeFailure) {
+    issues.push(daemonProbeFailure.message);
+  } else if (daemonFlaky) {
     issues.push(
       'Daemon connectivity is unstable. The live browser test succeeded, but the daemon was no longer running immediately afterward.\n' +
       'This usually means the daemon crashed or exited right after serving the live probe.',
@@ -219,6 +223,7 @@ export async function runBrowserDoctor(opts: DoctorOptions = {}): Promise<Doctor
   return {
     cliVersion: opts.cliVersion,
     daemonRunning,
+    ...(daemonProbeFailure ? { daemonProbeFailure } : {}),
     daemonFlaky,
     daemonStale,
     daemonVersion: health.status?.daemonVersion,
@@ -238,7 +243,7 @@ export function renderBrowserDoctorReport(report: DoctorReport): string {
   const lines = [`opencli v${report.cliVersion ?? 'unknown'} doctor` + ` (${getRuntimeLabel()})`, ''];
 
   // Daemon status
-  const daemonIcon = report.daemonFlaky
+  const daemonIcon = report.daemonProbeFailure || report.daemonFlaky
     ? '[WARN]'
     : report.daemonStale
       ? '[WARN]'
@@ -249,7 +254,7 @@ export function renderBrowserDoctorReport(report: DoctorReport): string {
       ? `running on port ${DEFAULT_DAEMON_PORT} (${report.daemonStale
         ? `${formatDaemonVersion(report)}, stale; CLI v${report.cliVersion ?? 'unknown'}`
         : formatDaemonVersion(report)})`
-      : 'not running';
+      : report.daemonProbeFailure ? 'status unavailable' : 'not running';
   lines.push(`${daemonIcon} Daemon: ${daemonLabel}`);
 
   // Extension status
@@ -266,7 +271,7 @@ export function renderBrowserDoctorReport(report: DoctorReport): string {
       : ' (version unknown)';
   const extLabel = report.extensionFlaky
     ? 'unstable (connected during live check, then disconnected)'
-    : report.extensionConnected ? 'connected' : 'not connected';
+    : report.extensionConnected ? 'connected' : report.daemonProbeFailure ? 'status unavailable' : 'not connected';
   lines.push(`${extIcon} Extension: ${extLabel}${extVersion}`);
 
   if (report.profiles && report.profiles.length > 0) {
