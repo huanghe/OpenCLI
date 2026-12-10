@@ -10,7 +10,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { IPage } from '../../types.js';
+import type { BrowserCookie, IPage } from '../../types.js';
 import { render } from '../template.js';
 import { getErrorMessage } from '../../errors.js';
 import {
@@ -21,8 +21,7 @@ import {
   requiresYtdlp,
   sanitizeFilename,
   generateFilename,
-  exportCookiesToNetscape,
-  getTempDir,
+  withYtdlpCookies,
   formatCookieHeader,
 } from '../../download/index.js';
 import { DownloadProgressTracker, formatBytes } from '../../download/progress.js';
@@ -158,7 +157,7 @@ export async function stepDownload(
 
   // Cache cookie lookups per domain so mixed-domain batches stay isolated without repeated browser calls.
   const cookieHeaderCache = new Map<string, Promise<string>>();
-  let cookiesFile: string | undefined;
+  let ytdlpCookies: BrowserCookie[] | undefined;
 
   if (page) {
     // For yt-dlp, we need to export cookies to Netscape format
@@ -176,16 +175,10 @@ export async function stepDownload(
             return [];
           }
         }))];
-        const cookiesArray = dedupeCookies(
+        ytdlpCookies = dedupeCookies(
           (await Promise.all(ytdlpDomains.map((domain) => extractCookiesArray(page, domain)))).flat(),
         );
 
-        if (cookiesArray.length > 0) {
-          const tempDir = getTempDir();
-          fs.mkdirSync(tempDir, { recursive: true });
-          cookiesFile = path.join(tempDir, `cookies_${Date.now()}.txt`);
-          exportCookiesToNetscape(cookiesArray, cookiesFile);
-        }
       } catch {
         // Ignore cookie extraction errors
       }
@@ -259,7 +252,7 @@ export async function stepDownload(
         }
       } else if (shouldUseYtdlp) {
         // Use yt-dlp for video downloads
-        result = await ytdlpDownload(url, destPath, {
+        result = await withYtdlpCookies(ytdlpCookies, (cookiesFile) => ytdlpDownload(url, destPath, {
           cookiesFile,
           extraArgs: ytdlpArgs,
           onProgress: (percent) => {
@@ -267,7 +260,7 @@ export async function stepDownload(
               progressBar.update(percent, 100);
             }
           },
-        });
+        }));
 
         if (progressBar) {
           progressBar.complete(result.success, result.success ? formatBytes(result.size) : undefined);
@@ -326,15 +319,6 @@ export async function stepDownload(
       } as DownloadResult,
     };
   });
-
-  // Cleanup temp cookie file
-  if (cookiesFile && fs.existsSync(cookiesFile)) {
-    try {
-      fs.unlinkSync(cookiesFile);
-    } catch {
-      // Ignore cleanup errors
-    }
-  }
 
   // Show summary
   tracker.finish();

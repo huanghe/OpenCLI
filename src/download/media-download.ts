@@ -14,8 +14,7 @@ import {
   httpDownload,
   ytdlpDownload,
   checkYtdlp,
-  getTempDir,
-  exportCookiesToNetscape,
+  withYtdlpCookies,
   sanitizeFilename,
 } from './index.js';
 import type { BrowserCookie } from '../types.js';
@@ -97,16 +96,6 @@ export async function downloadMedia(
   // Pre-check yt-dlp availability (once, not per-item)
   const hasYtdlp = checkYtdlp();
 
-  // Auto-export browser cookies to Netscape format for yt-dlp
-  let cookiesFile: string | undefined;
-  const needsYtdlp = items.some(m => m.type === 'video-tweet' || m.type === 'video-ytdlp');
-  if (needsYtdlp && browserCookies && browserCookies.length > 0) {
-    const tempDir = getTempDir();
-    fs.mkdirSync(tempDir, { recursive: true });
-    cookiesFile = path.join(tempDir, `media_cookies_${Date.now()}.txt`);
-    exportCookiesToNetscape(browserCookies, cookiesFile);
-  }
-
   const tracker = new DownloadProgressTracker(items.length, verbose);
   const results: MediaDownloadResult[] = [];
 
@@ -125,13 +114,13 @@ export async function downloadMedia(
         const useYtdlp = (media.type === 'video-tweet' || media.type === 'video-ytdlp') && hasYtdlp;
 
         if (useYtdlp) {
-          result = await ytdlpDownload(media.url, destPath, {
+          result = await withYtdlpCookies(browserCookies, (cookiesFile) => ytdlpDownload(media.url, destPath, {
             cookiesFile,
             extraArgs: ytdlpExtraArgs,
             onProgress: (percent) => {
               if (progressBar) progressBar.update(percent, 100);
             },
-          });
+          }));
         } else {
           // Direct HTTP download for images and direct video URLs
           const dlTimeout = timeout || (isVideo ? 60000 : 30000);
@@ -170,11 +159,6 @@ export async function downloadMedia(
     }
   } finally {
     tracker.finish();
-
-    // Auto-cleanup exported cookies file
-    if (cookiesFile && fs.existsSync(cookiesFile)) {
-      fs.unlinkSync(cookiesFile);
-    }
   }
 
   return results;

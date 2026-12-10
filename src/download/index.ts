@@ -274,6 +274,26 @@ export function exportCookiesToNetscape(
   }
 }
 
+/** Scope an exported browser credential file to one yt-dlp child process. */
+export async function withYtdlpCookies<T>(
+  cookies: BrowserCookie[] | undefined,
+  run: (cookiesFile?: string) => Promise<T>,
+): Promise<T> {
+  if (!cookies?.length) return run();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencli-ytdlp-'));
+  const cookiesFile = path.join(dir, 'cookies.txt');
+  try {
+    exportCookiesToNetscape(cookies, cookiesFile);
+    return await run(cookiesFile);
+  } finally {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      log.warn('Could not remove the temporary yt-dlp cookie directory.');
+    }
+  }
+}
+
 export function formatCookieHeader(cookies: BrowserCookie[]): string {
   return cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ');
 }
