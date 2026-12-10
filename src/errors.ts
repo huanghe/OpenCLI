@@ -125,6 +125,14 @@ export class TimeoutError extends CliError {
   }
 }
 
+export class WriteOutcomeUnknownError extends CliError {
+  readonly outcome = 'unknown';
+
+  constructor(message: string, hint: string) {
+    super('outcome_unknown', message, hint, EXIT_CODES.GENERIC_ERROR);
+  }
+}
+
 export class ArgumentError extends CliError {
   constructor(message: string, hint?: string) {
     super('ARGUMENT', message, hint, EXIT_CODES.USAGE_ERROR);
@@ -273,6 +281,8 @@ export interface ErrorEnvelope {
     message: string;
     help?: string;
     exitCode: number;
+    outcome?: 'unknown';
+    retryAfterSeconds?: number;
     stack?: string;
     cause?: string;
   };
@@ -339,6 +349,9 @@ export function toEnvelope(err: unknown): ErrorEnvelope {
         message: e.message,
         ...(typeof e.hint === 'string' && e.hint ? { help: e.hint } : {}),
         exitCode: e.exitCode ?? EXIT_CODES.GENERIC_ERROR,
+        ...(e.outcome === 'unknown' ? { outcome: e.outcome } : {}),
+        ...(e.code === 'RATE_LIMITED' && Number.isFinite(e.retryAfterSeconds) && e.retryAfterSeconds >= 0
+          ? { retryAfterSeconds: e.retryAfterSeconds } : {}),
         ...(cause ? { cause } : {}),
       },
       ...(trace ? { trace } : {}),

@@ -1,8 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { CommandExecutionError, TimeoutError } from '@jackwener/opencli/errors';
+import { CommandExecutionError, WriteOutcomeUnknownError } from '@jackwener/opencli/errors';
 import { cli, Strategy } from '@jackwener/opencli/registry';
-import { parseTweetUrl, unwrapBrowserResult } from './shared.js';
+import { parseTweetUrl, resolveLoggedInTwitterUser, unwrapBrowserResult } from './shared.js';
 import {
     COMPOSER_FILE_INPUT_SELECTOR,
     attachComposerImage,
@@ -11,7 +11,22 @@ import {
     resolveImagePath,
 } from './utils.js';
 
-const COMPOSER_SELECTOR = '[data-testid="tweetTextarea_0"]';
+const NATIVE_REPLY_SELECTOR = 'textarea[aria-label="Post your reply"], textarea[placeholder="Post your reply"]';
+const LEGACY_EDITOR_SELECTOR = '[data-testid="tweetTextarea_0"]';
+const COMPOSER_SELECTOR = `${NATIVE_REPLY_SELECTOR}, ${LEGACY_EDITOR_SELECTOR}`;
+const REPLY_TOAST_SELECTOR = '[role="alert"], [role="status"], [data-testid="toast"]';
+
+function replyEditorInPage() {
+    const visible = (el) => !!el && (el.offsetParent !== null || el.getClientRects().length > 0);
+    const editors = Array.from(document.querySelectorAll(REPLY_EDITOR_SELECTOR));
+    return editors.find(el => visible(el) && !el.disabled && !el.readOnly && el.closest('[role="dialog"]'))
+        ?? editors.find(el => visible(el) && !el.disabled && !el.readOnly);
+}
+
+const REPLY_EDITOR_JS = `
+    const REPLY_EDITOR_SELECTOR = ${JSON.stringify(COMPOSER_SELECTOR)};
+    const findEditor = ${replyEditorInPage.toString()};
+`;
 const SUBMIT_POLL_MS = 500;
 const SUBMIT_TIMEOUT_MS = 15_000;
 
@@ -53,7 +68,7 @@ function validateReplyStatusUrl(result) {
     }
     const hostname = url.hostname.toLowerCase().replace(/^www\./, '');
     const match = url.pathname.match(/^\/([^/]+)\/status\/(\d+)\/?$/);
-    if (!['x.com', 'twitter.com', 'mobile.twitter.com'].includes(hostname) || !match) {
+    if (url.protocol !== 'https:' || !['x.com', 'twitter.com', 'mobile.twitter.com'].includes(hostname) || !match) {
         throw new CommandExecutionError('Twitter reply completion returned a malformed status url.');
     }
 }
@@ -68,13 +83,27 @@ async function openReplyComposer(page, rawUrl) {
         // timeline behind a loading dialog. Fall back to the canonical tweet
         // page and click the visible Reply action there.
         await page.goto(rawUrl, { waitUntil: 'load', settleMs: 2500 });
-        const clicked = requireReplyActionResult(await page.evaluate(`(() => {
+        const targetId = parseTweetUrl(rawUrl).id;
+        const clicked = requireReplyActionResult(await page.evaluate(`(async () => {
+            ${REPLY_EDITOR_JS}
+            const targetSuffix = '/status/' + ${JSON.stringify(targetId)};
             const visible = (el) => !!el && (el.offsetParent !== null || el.getClientRects().length > 0);
-            const buttons = Array.from(document.querySelectorAll('[data-testid="reply"]'));
-            const btn = buttons.find((el) => visible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
-            if (!btn) return { ok: false, message: 'Could not find the reply button on the target tweet.' };
-            btn.click();
-            return { ok: true };
+            for (let i = 0; i < 16; i++) {
+                if (location.pathname.replace(/\\/$/, '').endsWith(targetSuffix)) {
+                    if (findEditor()) return { ok: true };
+                    const timeLink = [...document.querySelectorAll('article a:has(time)')]
+                        .find(link => link.pathname.replace(/\\/$/, '').endsWith(targetSuffix));
+                    const target = timeLink?.closest('article');
+                    const btn = [...(target?.querySelectorAll('[data-testid="reply"]') ?? [])]
+                        .find(el => el.closest('article') === target && visible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
+                    if (btn) {
+                        btn.click();
+                        return { ok: true };
+                    }
+                }
+                await new Promise(resolve => setTimeout(resolve, 500));
+            }
+            return { ok: false, message: 'Could not find the reply button on the target tweet.' };
         })()`), 'Twitter target reply click');
         if (!clicked?.ok) return clicked;
         await page.wait({ selector: COMPOSER_SELECTOR, timeout: 15 });
@@ -85,15 +114,32 @@ async function openReplyComposer(page, rawUrl) {
 async function insertReplyText(page, text) {
     return requireReplyActionResult(await page.evaluate(`(async () => {
       try {
-          const visible = (el) => !!el && (el.offsetParent !== null || el.getClientRects().length > 0);
-          const boxes = Array.from(document.querySelectorAll('[data-testid="tweetTextarea_0"]'));
-          const box = boxes.find(visible) || boxes[0];
+          ${REPLY_EDITOR_JS}
+          const box = findEditor();
           if (!box) {
               return { ok: false, message: 'Could not find the reply text area. Are you logged in?' };
           }
 
-          box.focus();
           const textToInsert = ${JSON.stringify(text)};
+          box.focus();
+          if (box instanceof HTMLTextAreaElement) {
+              if (box.value && box.value !== textToInsert) {
+                  return { ok: false, message: 'The reply editor already contains a different draft.' };
+              }
+              if (box.value !== textToInsert) {
+                  const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+                  setValue.call(box, textToInsert);
+                  box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: textToInsert }));
+              }
+              await new Promise(resolve => setTimeout(resolve, 100));
+              return findEditor()?.value === textToInsert
+                  ? { ok: true }
+                  : { ok: false, message: 'Could not verify reply text in the composer after typing.' };
+          }
+          const draft = (box.innerText || box.textContent || '').trim();
+          if (draft === textToInsert.trim()) return { ok: true };
+          if (draft) return { ok: false, message: 'The reply editor already contains a different draft.' };
+
           // execCommand('insertText') is more reliable with Twitter's Draft.js editor
           if (!document.execCommand('insertText', false, textToInsert)) {
               // Fallback to paste event if execCommand fails
@@ -119,100 +165,147 @@ async function insertReplyText(page, text) {
   })()`), 'Twitter reply text insertion');
 }
 
-async function clickReplyButton(page) {
+async function clickReplyButton(page, text, targetId) {
     const iterations = Math.ceil(SUBMIT_TIMEOUT_MS / SUBMIT_POLL_MS);
-    return requireReplyActionResult(await page.evaluate(`(async () => {
-      try {
-          const visible = (el) => !!el && (el.offsetParent !== null || el.getClientRects().length > 0);
-          for (let i = 0; i < ${JSON.stringify(iterations)}; i++) {
-              const buttons = Array.from(
-                  document.querySelectorAll('[data-testid="tweetButton"], [data-testid="tweetButtonInline"]')
-              );
-              const btn = buttons.find((el) => visible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
-              if (btn) {
-                  for (const toast of Array.from(document.querySelectorAll('[role="alert"], [data-testid="toast"]'))) {
-                      if (visible(toast)) toast.setAttribute('data-opencli-before-reply-toast', 'true');
-                  }
-                  btn.click();
-                  return { ok: true };
-              }
-              await new Promise(r => setTimeout(r, ${JSON.stringify(SUBMIT_POLL_MS)}));
-          }
-          return { ok: false, message: 'Reply button is disabled or not found.' };
-      } catch (e) {
-          return { ok: false, message: e.toString() };
-      }
-  })()`), 'Twitter reply click');
+    const script = `(async () => {
+        ${REPLY_EDITOR_JS}
+        const expectedText = ${JSON.stringify(text)};
+        const targetId = ${JSON.stringify(targetId)};
+        const normalize = value => String(value ?? '').replace(/\\s+/g, ' ').trim();
+        const visible = el => el.offsetParent !== null || el.getClientRects().length > 0;
+        for (let i = 0; i < ${iterations}; i++) {
+            const url = new URL(location.href);
+            const dedicatedComposer = url.pathname === '/compose/post' && url.searchParams.get('in_reply_to') === targetId;
+            const originalPost = url.pathname.replace(/\\/$/, '').endsWith('/status/' + targetId);
+            if (url.protocol !== 'https:' || !['x.com', 'www.x.com', 'twitter.com', 'mobile.twitter.com'].includes(url.hostname)
+                || (!dedicatedComposer && !originalPost)) {
+                return { ok: false, message: 'The reply composer is no longer on the target post.' };
+            }
+
+            const editor = findEditor();
+            if (editor) {
+                const nativeEditor = editor instanceof HTMLTextAreaElement;
+                const draftMatches = nativeEditor ? editor.value === expectedText
+                    : normalize(editor.innerText || editor.textContent) === normalize(expectedText);
+                if (!draftMatches) return { ok: false, message: 'The reply editor no longer contains the requested text.' };
+
+                const scope = nativeEditor ? editor.form : editor.closest('[role="dialog"], form');
+                const candidates = [...(scope?.querySelectorAll('button, [role="button"]') ?? [])]
+                    .filter(el => visible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
+                const identifiable = candidates.filter(el => el.matches('[data-testid="tweetButton"], [data-testid="tweetButtonInline"]')
+                    || (nativeEditor && el.getAttribute('type') === 'submit'));
+                const buttons = identifiable.length || !nativeEditor ? identifiable
+                    : candidates.filter(el => el.textContent.trim() === 'Reply');
+                if (buttons.length === 1) {
+                    for (const toast of document.querySelectorAll(${JSON.stringify(REPLY_TOAST_SELECTOR)})) {
+                        if (visible(toast)) toast.setAttribute('data-opencli-before-reply-toast', 'true');
+                    }
+                    buttons[0].click();
+                    return { ok: true };
+                }
+            }
+            await new Promise(resolve => setTimeout(resolve, ${SUBMIT_POLL_MS}));
+        }
+        return { ok: false, message: 'Reply button is disabled or not found.' };
+    })()`;
+    return requireReplyActionResult(await page.evaluateOnce(script), 'Twitter reply click');
 }
 
-async function detectReplySent(page, targetTweetId = null) {
-    const result = requireReplyActionResult(await page.evaluate(`(() => {
+function replyConfirmationSource(targetId) {
+    return `
         const visible = (el) => !!el && (el.offsetParent !== null || el.getClientRects().length > 0);
-        ${buildTwitterToastClassifierSource(targetTweetId)}
-        const toasts = Array.from(document.querySelectorAll('[role="alert"], [data-testid="toast"]'))
-            .filter((el) => visible(el) && !el.hasAttribute('data-opencli-before-reply-toast'));
-        const classified = __twClassifySubmitToasts(toasts);
-        if (classified?.kind !== 'success') return { ok: false };
-        return {
-            ok: true,
-            message: 'Reply posted successfully.',
-            ...(classified.url ? { url: classified.url } : {}),
+        ${buildTwitterToastClassifierSource(targetId)}
+        const checkConfirmation = () => {
+            const toasts = Array.from(document.querySelectorAll(${JSON.stringify(REPLY_TOAST_SELECTOR)}))
+                .filter(el => visible(el) && !el.hasAttribute('data-opencli-before-reply-toast'));
+            const classified = __twClassifySubmitToasts(toasts);
+            if (classified?.kind === 'error') return { ok: false, message: classified.message || 'Reply failed to post.' };
+            if (classified?.kind === 'success') {
+                return { ok: true, message: 'Reply posted successfully.', ...(classified.url ? { url: classified.url } : {}) };
+            }
+            return { ok: false, unconfirmed: true };
         };
-    })()`), 'Twitter reply success recovery');
+    `;
+}
+
+async function waitForReplySent(page, targetId) {
+    const iterations = Math.ceil(SUBMIT_TIMEOUT_MS / SUBMIT_POLL_MS);
+    const confirmation = replyConfirmationSource(targetId);
+    let response;
+    try {
+        response = await page.evaluate(`(async () => {
+            ${confirmation}
+            for (let i = 0; i < ${iterations}; i++) {
+                const result = checkConfirmation();
+                if (!result.unconfirmed) return result;
+                await new Promise(resolve => setTimeout(resolve, ${SUBMIT_POLL_MS}));
+            }
+            return checkConfirmation();
+        })()`);
+    } catch (err) {
+        if (!isPromiseCollectedError(err)) throw err;
+        await page.wait(2);
+        response = await page.evaluate(`(() => { ${confirmation} return checkConfirmation(); })()`);
+    }
+    const result = requireReplyActionResult(response, 'Twitter reply completion');
     validateReplyStatusUrl(result);
+    if (result.url && parseTweetUrl(result.url).id === targetId) {
+        throw new CommandExecutionError('Twitter reply completion returned the original post URL.');
+    }
     return result;
 }
 
-async function waitForReplySent(page, text, targetTweetId = null) {
-    const iterations = Math.ceil(SUBMIT_TIMEOUT_MS / SUBMIT_POLL_MS);
-    try {
-        const result = requireReplyActionResult(await page.evaluate(`(async () => {
-            const visible = (el) => !!el && (el.offsetParent !== null || el.getClientRects().length > 0);
-            ${buildTwitterToastClassifierSource(targetTweetId)}
-            for (let i = 0; i < ${JSON.stringify(iterations)}; i++) {
-                await new Promise(r => setTimeout(r, ${JSON.stringify(SUBMIT_POLL_MS)}));
-                const toasts = Array.from(document.querySelectorAll('[role="alert"], [data-testid="toast"]'))
-                    .filter((el) => visible(el) && !el.hasAttribute('data-opencli-before-reply-toast'));
-                const classified = __twClassifySubmitToasts(toasts);
-                if (classified?.kind === 'error') return { ok: false, message: classified.message || 'Reply failed to post.' };
-                if (classified?.kind === 'success') {
-                    return {
-                        ok: true,
-                        message: 'Reply posted successfully.',
-                        ...(classified.url ? { url: classified.url } : {}),
-                    };
-                }
-
-                // Composer disappearance or text clearing alone can happen after
-                // modal rewrites or failed submits. Require a fresh success toast.
-            }
-            return { ok: false, unconfirmed: true, message: 'Reply submission did not complete before timeout.' };
-        })()`), 'Twitter reply completion');
-        validateReplyStatusUrl(result);
-        return result;
-    } catch (err) {
-        // X may route the SPA immediately after click, making CDP collect the
-        // polling promise even though the reply was submitted. If the page now
-        // shows the success toast, report success instead of a false negative.
-        if (!isPromiseCollectedError(err)) throw err;
-        await page.wait(2);
-        const recovered = await detectReplySent(page, targetTweetId);
-        if (recovered?.ok) return recovered;
-        throw err;
-    }
+function replyCreatedAt(id) {
+    if (typeof id !== 'string' || !/^\d{1,20}$/.test(id)) return 0;
+    // X status IDs encode their timestamp in milliseconds above the low 22 bits.
+    return Number(BigInt(id) >> 22n) + 1288834974657;
 }
 
-async function submitReply(page, text, targetTweetId = null) {
+async function readBackReply(page, targetId, text, submittedAt) {
+    const { screenName } = await resolveLoggedInTwitterUser(page);
+    const { readTwitterThread } = await import('./thread.js');
+    const rows = await readTwitterThread(page, { 'tweet-id': targetId, limit: 100 }, { maxPages: 1 });
+    const matches = rows.filter(row => row.in_reply_to === targetId
+        && row.author.toLowerCase() === screenName.toLowerCase()
+        && row.text === text && replyCreatedAt(row.id) >= submittedAt);
+    if (matches.length !== 1) return null;
+    return { ok: true, message: 'Reply posted successfully.', url: matches[0].url };
+}
+
+async function submitReply(page, text, targetId) {
     const typed = await insertReplyText(page, text);
-    if (!typed?.ok) return typed;
-    let clicked;
+    if (!typed.ok) return typed;
+    const submittedAt = Date.now();
+    let confirmation;
+    let cause;
     try {
-        clicked = await clickReplyButton(page);
+        const clicked = await clickReplyButton(page, text, targetId);
+        if (!clicked.ok) return clicked;
     } catch (err) {
-        if (!isPromiseCollectedError(err)) throw err;
+        // A lost response can occur after the click has already reached X.
+        cause = err;
     }
-    if (clicked && !clicked.ok) return clicked;
-    return waitForReplySent(page, text, targetTweetId);
+
+    try {
+        confirmation = await waitForReplySent(page, targetId);
+        if (confirmation.url || (!confirmation.unconfirmed && !confirmation.ok && !cause)) return confirmation;
+    } catch (err) {
+        cause ??= err;
+    }
+
+    try {
+        const reply = await readBackReply(page, targetId, text, submittedAt);
+        if (reply) return reply;
+    } catch {
+        // Readback is best-effort. Preserve any positive submit evidence.
+    }
+    if (confirmation?.ok) return confirmation;
+    const unknown = new WriteOutcomeUnknownError(
+        'Reply submission did not complete before timeout or could not be verified.',
+        'Check the original tweet before retrying. The reply may already be live.',
+    );
+    if (cause) unknown.cause = cause;
+    throw unknown;
 }
 
 cli({
@@ -233,6 +326,9 @@ cli({
     func: async (page, kwargs) => {
         if (!page)
             throw new CommandExecutionError('Browser session required for twitter reply');
+        if (typeof page.evaluateOnce !== 'function') {
+            throw new CommandExecutionError('Twitter reply requires a runtime with evaluateOnce support.');
+        }
         if (kwargs.image && kwargs['image-url']) {
             throw new CommandExecutionError('Use either --image or --image-url, not both.');
         }
@@ -251,7 +347,7 @@ cli({
             // Home timeline behind a loading dialog. openReplyComposer falls
             // back to the target tweet's visible Reply action.
             const target = parseTweetUrl(kwargs.url);
-            const composer = await openReplyComposer(page, kwargs.url);
+            const composer = await openReplyComposer(page, target.url);
             if (!composer?.ok) {
                 throw new CommandExecutionError(composer?.message ?? 'Could not open the reply composer.', 'Open the tweet in the browser and check whether the reply box is available.');
             }
@@ -260,9 +356,6 @@ cli({
                 await attachComposerImage(page, localImagePath);
             }
             const result = await submitReply(page, kwargs.text, target.id);
-            if (result.unconfirmed) {
-                throw new TimeoutError('twitter reply', SUBMIT_TIMEOUT_MS / 1000, `${result.message} Check the tweet before retrying; the reply may already be live.`);
-            }
             if (!result.ok) {
                 throw new CommandExecutionError(result.message, 'Nothing was posted. Open the tweet in the browser and retry.');
             }
