@@ -760,14 +760,11 @@ describe('adapter test', () => {
   });
 
   it('passes --trace through to the adapter subprocess', async () => {
-    const originalHome = process.env.HOME;
-    const originalUserProfile = process.env.USERPROFILE;
-    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'opencli-browser-verify-trace-'));
-    process.env.HOME = fakeHome;
-    process.env.USERPROFILE = fakeHome;
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencli-browser-verify-trace-'));
+    vi.stubEnv('OPENCLI_CONFIG_DIR', configDir);
 
     try {
-      const adapterDir = path.join(fakeHome, '.opencli', 'clis', 'hn');
+      const adapterDir = path.join(configDir, 'clis', 'hn');
       fs.mkdirSync(adapterDir, { recursive: true });
       fs.writeFileSync(path.join(adapterDir, 'top.js'), 'export default {};\n', 'utf-8');
 
@@ -778,23 +775,17 @@ describe('adapter test', () => {
       const [, execArgs] = mockExecFileSync.mock.calls[0] as [string, string[]];
       expect(execArgs.slice(-6)).toEqual(['hn', 'top', '--format', 'json', '--trace', 'retain-on-failure']);
     } finally {
-      if (originalHome === undefined) delete process.env.HOME;
-      else process.env.HOME = originalHome;
-      if (originalUserProfile === undefined) delete process.env.USERPROFILE;
-      else process.env.USERPROFILE = originalUserProfile;
-      fs.rmSync(fakeHome, { recursive: true, force: true });
+      vi.unstubAllEnvs();
+      fs.rmSync(configDir, { recursive: true, force: true });
     }
   });
 
   it('uses --args when no fixture args exist', async () => {
-    const originalHome = process.env.HOME;
-    const originalUserProfile = process.env.USERPROFILE;
-    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'opencli-browser-verify-seed-'));
-    process.env.HOME = fakeHome;
-    process.env.USERPROFILE = fakeHome;
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencli-browser-verify-seed-'));
+    vi.stubEnv('OPENCLI_CONFIG_DIR', configDir);
 
     try {
-      const adapterDir = path.join(fakeHome, '.opencli', 'clis', 'hn');
+      const adapterDir = path.join(configDir, 'clis', 'hn');
       fs.mkdirSync(adapterDir, { recursive: true });
       fs.writeFileSync(path.join(adapterDir, 'top.js'), 'export default {};\n', 'utf-8');
 
@@ -805,55 +796,43 @@ describe('adapter test', () => {
       const [, execArgs] = mockExecFileSync.mock.calls[0] as [string, string[]];
       expect(execArgs.slice(-5)).toEqual(['hn', 'top', 'opencli-verify', '--format', 'json']);
     } finally {
-      if (originalHome === undefined) delete process.env.HOME;
-      else process.env.HOME = originalHome;
-      if (originalUserProfile === undefined) delete process.env.USERPROFILE;
-      else process.env.USERPROFILE = originalUserProfile;
-      fs.rmSync(fakeHome, { recursive: true, force: true });
+      vi.unstubAllEnvs();
+      fs.rmSync(configDir, { recursive: true, force: true });
     }
   });
 
   it('writes --args into a starter fixture', async () => {
-    const originalHome = process.env.HOME;
-    const originalUserProfile = process.env.USERPROFILE;
-    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'opencli-browser-verify-write-seed-'));
-    process.env.HOME = fakeHome;
-    process.env.USERPROFILE = fakeHome;
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencli-browser-verify-write-seed-'));
+    vi.stubEnv('OPENCLI_CONFIG_DIR', configDir);
     mockExecFileSync.mockReturnValue(JSON.stringify({ok:true,data:[{title:'ok'}]}));
 
     try {
-      const adapterDir = path.join(fakeHome, '.opencli', 'clis', 'hn');
+      const adapterDir = path.join(configDir, 'clis', 'hn');
       fs.mkdirSync(adapterDir, { recursive: true });
       fs.writeFileSync(path.join(adapterDir, 'top.js'), 'export default {};\n', 'utf-8');
 
       const program = createProgram('', '');
       await program.parseAsync(['node', 'opencli', 'adapter', 'test', 'hn/top', '--write-fixture', '--args', 'opencli-verify']);
 
-      const fixtureFile = path.join(fakeHome, '.opencli', 'sites', 'hn', 'verify', 'top.json');
+      const fixtureFile = path.join(configDir, 'sites', 'hn', 'verify', 'top.json');
       const fixture = JSON.parse(fs.readFileSync(fixtureFile, 'utf-8'));
       expect(fixture.args).toEqual(['opencli-verify']);
       expect(fixture.expect.columns).toEqual(['title']);
     } finally {
-      if (originalHome === undefined) delete process.env.HOME;
-      else process.env.HOME = originalHome;
-      if (originalUserProfile === undefined) delete process.env.USERPROFILE;
-      else process.env.USERPROFILE = originalUserProfile;
-      fs.rmSync(fakeHome, { recursive: true, force: true });
+      vi.unstubAllEnvs();
+      fs.rmSync(configDir, { recursive: true, force: true });
     }
   });
 
   it('accepts nested business data without imposing a row-shape workflow', async () => {
-    const originalHome = process.env.HOME;
-    const originalUserProfile = process.env.USERPROFILE;
-    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'opencli-browser-verify-shape-'));
-    process.env.HOME = fakeHome;
-    process.env.USERPROFILE = fakeHome;
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencli-browser-verify-shape-'));
+    vi.stubEnv('OPENCLI_CONFIG_DIR', configDir);
     mockExecFileSync.mockReturnValue(JSON.stringify({ok:true,data:[{title:'ok',author:{user_id:'u1'}}]}));
     const consoleLogSpy = vi.mocked(console.log);
     consoleLogSpy.mockClear();
 
     try {
-      const adapterDir = path.join(fakeHome, '.opencli', 'clis', 'hn');
+      const adapterDir = path.join(configDir, 'clis', 'hn');
       fs.mkdirSync(adapterDir, { recursive: true });
       fs.writeFileSync(path.join(adapterDir, 'top.js'), 'export default {};\n', 'utf-8');
 
@@ -865,11 +844,8 @@ describe('adapter test', () => {
       expect(JSON.parse(output).data.result[0].author.user_id).toBe('u1');
     } finally {
       consoleLogSpy.mockClear();
-      if (originalHome === undefined) delete process.env.HOME;
-      else process.env.HOME = originalHome;
-      if (originalUserProfile === undefined) delete process.env.USERPROFILE;
-      else process.env.USERPROFILE = originalUserProfile;
-      fs.rmSync(fakeHome, { recursive: true, force: true });
+      vi.unstubAllEnvs();
+      fs.rmSync(configDir, { recursive: true, force: true });
     }
   });
 });

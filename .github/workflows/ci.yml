@@ -36,6 +36,7 @@ jobs:
         run: npm run build
 
       - name: Test release verification
+        if: runner.os != 'Linux'
         run: node --test scripts/verify-release.test.mjs
 
       # Guard: committed cli-manifest.json must match the one build regenerates.
@@ -50,23 +51,9 @@ jobs:
             exit 1
           fi
 
-      # Guard: adapter rows must not silently emit keys omitted from `columns`.
-      # Existing findings are tracked in scripts/silent-column-drop-baseline.json;
-      # this gate rejects newly introduced drops while allowing incremental cleanup.
-      - name: Check silent column drops
+      - name: Verify offline CLI contracts and adapter guards
         if: runner.os == 'Linux'
-        run: npm run check:silent-column-drop
-
-      # Guard: adapters should fail with typed errors instead of silently
-      # returning empty arrays, clamping user input, or inventing sentinel data.
-      # Existing findings are tracked in scripts/typed-error-lint-baseline.json.
-      - name: Check typed-error lint baseline
-        if: runner.os == 'Linux'
-        run: npm run check:typed-error-lint
-
-      - name: Verify offline CLI contracts
-        if: runner.os == 'Linux'
-        run: npx vitest run --project e2e
+        run: npm run check:offline-contracts
 
   # ── Unit tests (vitest shard) ──
   # Every PR/push runs all offline tests on Linux; scheduled/manual runs

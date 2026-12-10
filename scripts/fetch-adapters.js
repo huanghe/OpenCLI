@@ -24,7 +24,8 @@ import { createHash } from 'node:crypto';
 import { join, resolve, dirname, relative } from 'node:path';
 import { homedir } from 'node:os';
 
-const OPENCLI_DIR = join(homedir(), '.opencli');
+const customConfigDir = process.env.OPENCLI_CONFIG_DIR?.trim();
+const OPENCLI_DIR = customConfigDir ? resolve(customConfigDir) : join(homedir(), '.opencli');
 const USER_CLIS_DIR = join(OPENCLI_DIR, 'clis');
 const MANIFEST_PATH = join(OPENCLI_DIR, 'adapter-manifest.json');
 const PACKAGE_ROOT = resolve(import.meta.dirname, '..');

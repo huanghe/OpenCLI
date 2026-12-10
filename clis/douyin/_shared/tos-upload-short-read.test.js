@@ -11,9 +11,23 @@
 import * as actualFs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandExecutionError } from '@jackwener/opencli/errors';
 import { setReadSyncOverride, tosUpload } from './tos-upload.js';
+const fixtureHome = await vi.hoisted(async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    return fs.mkdtempSync(path.join(os.tmpdir(), 'tos-upload-fixture-'));
+});
+
+vi.mock('node:os', async (importOriginal) => ({
+    ...await importOriginal(),
+    homedir: () => fixtureHome,
+}));
+
+afterAll(() => actualFs.rmSync(fixtureHome, { recursive: true, force: true }));
+
 /** Build a minimal fetch mock that satisfies initMultipartUpload (POST ?uploads → 200 + UploadId XML). */
 function makeFetchMock() {
     return vi.fn().mockResolvedValue({

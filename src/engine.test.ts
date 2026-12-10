@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { discoverClis, discoverPlugins, ensureUserCliCompatShims, ensureUserAdapters, PLUGINS_DIR } from './discovery.js';
+import { discoverClis, discoverPlugins, ensureUserCliCompatShims, ensureUserAdapters } from './discovery.js';
 import { executeCommand } from './execution.js';
 import { getRegistry, cli, Strategy } from './registry.js';
 import { clearAllHooks, onAfterExecute } from './hooks.js';
@@ -432,15 +432,12 @@ describe('ensureUserAdapters', () => {
   it('creates user clis directory without triggering full copy', async () => {
     const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'opencli-ensure-'));
     const clisDir = path.join(tempDir, 'clis');
+    vi.stubEnv('OPENCLI_CONFIG_DIR', tempDir);
     try {
-      // Patch USER_CLIS_DIR is not easy, so we test the function behavior indirectly:
-      // ensureUserAdapters should not throw and should be very fast (no fetch script)
-      const start = Date.now();
       await ensureUserAdapters();
-      const elapsed = Date.now() - start;
-      // Should complete quickly (< 1s) since it only creates a directory
-      expect(elapsed).toBeLessThan(1000);
+      expect(await fs.promises.readdir(clisDir)).toEqual([]);
     } finally {
+      vi.unstubAllEnvs();
       await fs.promises.rm(tempDir, { recursive: true, force: true });
     }
   });
@@ -457,23 +454,23 @@ describe('ensureUserAdapters', () => {
 });
 
 describe('discoverPlugins', () => {
-  const testPluginDir = path.join(PLUGINS_DIR, '__test-plugin__');
-  const yamlPath = path.join(testPluginDir, 'greeting.yaml');
-  const symlinkTargetDir = path.join(os.tmpdir(), '__test-plugin-symlink-target__');
-  const symlinkPluginDir = path.join(PLUGINS_DIR, '__test-plugin-symlink__');
-  const brokenSymlinkDir = path.join(PLUGINS_DIR, '__test-plugin-broken__');
-  const dirSymlinkType: fs.symlink.Type = process.platform === 'win32' ? 'junction' : 'dir';
+  let tempRoot: string;
+  let pluginRoot: string;
+  const dirSymlinkType = process.platform === 'win32' ? 'junction' : 'dir';
+
+  beforeEach(async () => {
+    tempRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'opencli-plugin-discovery-'));
+    pluginRoot = path.join(tempRoot, 'plugins');
+  });
 
   afterEach(async () => {
-    try { await fs.promises.rm(testPluginDir, { recursive: true }); } catch {}
-    try { await fs.promises.rm(symlinkPluginDir, { recursive: true, force: true }); } catch {}
-    try { await fs.promises.rm(symlinkTargetDir, { recursive: true, force: true }); } catch {}
-    try { await fs.promises.rm(brokenSymlinkDir, { recursive: true, force: true }); } catch {}
+    await fs.promises.rm(tempRoot, { recursive: true, force: true });
   });
 
   it('ignores YAML files in plugin directories (YAML format removed)', async () => {
+    const testPluginDir = path.join(pluginRoot, '__test-plugin__');
     await fs.promises.mkdir(testPluginDir, { recursive: true });
-    await fs.promises.writeFile(yamlPath, `
+    await fs.promises.writeFile(path.join(testPluginDir, 'greeting.yaml'), `
 site: __test-plugin__
 name: greeting
 description: Test plugin greeting
@@ -489,7 +486,7 @@ version: 1
 - data
 `);
 
-    const { writes } = await captureStderr(() => discoverPlugins());
+    const { writes } = await captureStderr(() => discoverPlugins(pluginRoot));
 
     const registry = getRegistry();
     const cmd = registry.get('__test-plugin__/greeting');
@@ -502,13 +499,14 @@ version: 1
   });
 
   it('handles non-existent plugins directory gracefully', async () => {
-    // discoverPlugins should not throw if ~/.opencli/plugins/ does not exist
-    await expect(discoverPlugins()).resolves.not.toThrow();
+    await expect(discoverPlugins(pluginRoot)).resolves.not.toThrow();
   });
 
   it('ignores YAML files in symlinked plugin directories (YAML format removed)', async () => {
-    await fs.promises.mkdir(PLUGINS_DIR, { recursive: true });
-    await fs.promises.mkdir(symlinkTargetDir, { recursive: true });
+    const symlinkTargetDir = path.join(tempRoot, 'target');
+    const symlinkPluginDir = path.join(pluginRoot, '__test-plugin-symlink__');
+    await fs.promises.mkdir(pluginRoot);
+    await fs.promises.mkdir(symlinkTargetDir);
     await fs.promises.writeFile(path.join(symlinkTargetDir, 'hello.yaml'), `
 site: __test-plugin-symlink__
 name: hello
@@ -520,7 +518,7 @@ browser: false
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 
     try {
-      await discoverPlugins();
+      await discoverPlugins(pluginRoot);
     } finally {
       stderr.mockRestore();
     }
@@ -530,10 +528,11 @@ browser: false
   });
 
   it('skips broken plugin symlinks without throwing', async () => {
-    await fs.promises.mkdir(PLUGINS_DIR, { recursive: true });
-    await fs.promises.symlink(path.join(os.tmpdir(), '__missing-plugin-target__'), brokenSymlinkDir, dirSymlinkType);
+    await fs.promises.mkdir(pluginRoot);
+    const brokenSymlinkDir = path.join(pluginRoot, '__test-plugin-broken__');
+    await fs.promises.symlink(path.join(tempRoot, 'missing-target'), brokenSymlinkDir, dirSymlinkType);
 
-    await expect(discoverPlugins()).resolves.not.toThrow();
+    await expect(discoverPlugins(pluginRoot)).resolves.not.toThrow();
     expect(getRegistry().get('__test-plugin-broken__/hello')).toBeUndefined();
   });
 

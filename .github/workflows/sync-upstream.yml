@@ -91,42 +91,30 @@ jobs:
 
       # ── 无冲突：重建产物 → 跑与 CI 同口径的验证 → 推 main ──
 
-      - name: 安装依赖
+      - name: 安装依赖并重建产物
+        id: rebuild
         if: steps.merge.outputs.conflict == 'false'
-        run: npm ci
-
-      - name: 安装 extension 依赖
-        if: steps.merge.outputs.conflict == 'false'
-        run: npm ci
-        working-directory: extension
-
-      - name: 重建 extension 产物
-        if: steps.merge.outputs.conflict == 'false'
-        run: npm run build
-        working-directory: extension
-
-      - name: 重建根产物并提交漂移
-        if: steps.merge.outputs.conflict == 'false'
+        continue-on-error: true
         run: |
+          npm ci
+          npm ci --prefix extension
+          npm run build --prefix extension
           npm run build
-          if ! git diff --quiet; then
-            git add -A
+          if ! git diff --quiet -- cli-manifest.json extension/dist; then
+            git add -- cli-manifest.json extension/dist
             git commit -m "chore: rebuild extension dist / cli-manifest after sync"
             echo "产物有漂移，已重新提交"
           fi
 
-      # 与 ci.yml 在 push 事件下的门槛对齐：typecheck + unit/extension + adapter
-      # + 两个静态守卫。cli-manifest 的漂移已在上一步重建并提交。
+      # 复用 ci.yml 的离线契约与守卫。cli-manifest 的漂移已在上一步重建并提交。
       - name: 验证
         id: verify
-        if: steps.merge.outputs.conflict == 'false'
+        if: steps.rebuild.outcome == 'success'
         continue-on-error: true
         run: |
-          npx tsc --noEmit
-          npx vitest run --project unit --project extension
-          npm run test:adapter
-          npm run check:silent-column-drop
-          npm run check:typed-error-lint
+          npm run typecheck
+          npm test
+          npm run check:offline-contracts
 
       - name: 推送 main
         if: steps.merge.outputs.conflict == 'false' && steps.verify.outcome == 'success' && inputs.always_pr != true
@@ -140,6 +128,7 @@ jobs:
         if: |
           steps.fetch.outputs.behind != '0' &&
           (steps.merge.outputs.conflict == 'true' ||
+           steps.rebuild.outcome == 'failure' ||
            steps.verify.outcome == 'failure' ||
            inputs.always_pr == true)
         env:
@@ -148,6 +137,8 @@ jobs:
           BRANCH: ${{ steps.fetch.outputs.branch }}
           TIP: ${{ steps.fetch.outputs.tip }}
           CONFLICT: ${{ steps.merge.outputs.conflict }}
+          REBUILD_OUTCOME: ${{ steps.rebuild.outcome }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
           CONFLICT_FILES: ${{ steps.merge.outputs.files }}
         run: |
           if [ "$CONFLICT" = 'true' ]; then
@@ -156,7 +147,13 @@ jobs:
             REASON=$(printf '合并存在冲突，需人工解决。冲突文件：\n\n```\n%s\n```' "$CONFLICT_FILES")
           else
             git push origin HEAD:refs/heads/"$BRANCH"
-            REASON='合并本身无冲突，但自动验证未通过（或本次手动要求走 PR），请检查下方 CI 结果。'
+            if [ "$REBUILD_OUTCOME" = 'failure' ]; then
+              REASON='合并本身无冲突，但安装依赖或重建产物失败，请检查同步日志。'
+            elif [ "$VERIFY_OUTCOME" = 'failure' ]; then
+              REASON='合并本身无冲突，但离线检查未通过，请检查同步日志。'
+            else
+              REASON='本次同步按手动选项提交 PR。'
+            fi
           fi
           BODY=$(printf '由 [Sync Upstream](%s/%s/actions/runs/%s) 自动创建。\n\n%s\n\n本地处理方式：\n\n```bash\ngit fetch origin\ngit checkout %s\ngit merge origin/main\n```\n' \
             "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$REASON" "$BRANCH")
@@ -165,7 +162,7 @@ jobs:
             --body "$BODY"
 
       - name: 标记本次运行需要关注
-        if: steps.merge.outputs.conflict == 'true' || steps.verify.outcome == 'failure'
+        if: steps.merge.outputs.conflict == 'true' || steps.rebuild.outcome == 'failure' || steps.verify.outcome == 'failure'
         run: |
           echo "::error::自动同步未能直接推送 main，已开 PR 等待人工处理"
           exit 1

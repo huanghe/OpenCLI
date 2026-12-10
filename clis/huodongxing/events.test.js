@@ -145,7 +145,7 @@ describe('huodongxing events adapter', () => {
     expect(filterRowsByDateRange(rows, {
       date: '2026-06-13',
       dateTo: '2026-06-14',
-      referenceDate: new Date('2026-06-12T12:00:00+08:00'),
+      referenceDate: new Date(2026, 5, 12, 12),
     })).toEqual([
       { rank: 1, id: 'tomorrow', time: '明天 14:30' },
       { rank: 2, id: 'range', time: '06/13 周六 ~ 07/04 周六' },
