@@ -28,3 +28,9 @@ autoresearch-results.tsv
 
 # Default output directory of `opencli web read`; run from the repo root it lands here
 web-articles/
+
+# Desktop app build artifacts
+app/.runtime-resources/
+app/.cache/
+app/target/
+app/src-tauri/target/

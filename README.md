@@ -4,6 +4,7 @@
 > Turn websites and browser sessions into deterministic interfaces for humans and AI agents.
 > Or run Browser Use against any page — navigate, fill forms, click, extract, automate.
 
+[![GitHub Stars](https://img.shields.io/github/stars/jackwener/OpenCLI?style=flat-square&logo=github)](https://github.com/jackwener/OpenCLI)
 [![中文文档](https://img.shields.io/badge/docs-%E4%B8%AD%E6%96%87-0F766E?style=flat-square)](./README.zh-CN.md)
 [![npm](https://img.shields.io/npm/v/@jackwener/opencli?style=flat-square)](https://www.npmjs.com/package/@jackwener/opencli)
 [![Chrome Web Store](https://img.shields.io/badge/Chrome_Web_Store-Install_extension-4285F4?style=flat-square&logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/opencli/ildkmabpimmkaediidaifkhjpohdnifk)
@@ -65,10 +66,10 @@ For desktop use, start with **OpenCLIApp**. It bundles the OpenCLI runtime,
 keeps the managed `opencli` command installed, and gives you a system tray UI
 for setup, diagnostics, updates, browser-login keepalive, and Web → Markdown.
 
-**Option A — OpenCLIApp (recommended for macOS / Windows):**
-Download the latest app from <https://opencli.info/download>, install it, then
-open the app once and use the System page to install or repair the `opencli`
-command.
+**Option A — OpenCLIApp (open source in [`app/`](./app), recommended for macOS / Windows):**
+Download the latest app from <https://opencli.info/download> (or build from source in [`app/`](./app)), install it, then
+open the app once to complete the guided setup for the `opencli` command,
+Browser Bridge (Chrome, Edge, Brave, Arc, Chromium), and agent skills.
 
 **Option B — npm global install (CLI-only / CI / servers):**
 OpenCLI requires **Node.js >= 20.18.1** when installed through npm.
@@ -358,6 +359,8 @@ See **[TESTING.md](./TESTING.md)** for how to run and write tests.
 - **Daemon issues** — Check status: `curl localhost:19825/status` · View logs: `curl localhost:19825/logs`
 
 ## Star History
+
+If OpenCLI saves you time, consider giving the repo a ⭐ on [GitHub](https://github.com/jackwener/OpenCLI) — it helps more developers and AI agent builders discover the project.
 
 [![Star History Chart](https://star-history.dera.page/svg?repos=jackwener/opencli&type=Date)](https://star-history.dera.page/#jackwener/opencli&Date)
 
